@@ -97,38 +97,8 @@ export const AcceptCollaboratorInvitePage: React.FC<AcceptCollaboratorInvitePage
     setNotFound(false);
     setErrorMessage(null);
 
-    const all = await getDelegatedCollaborators();
-    setAllCollaborators(all);
-
-    if (!targetToken) {
-      // If no token specified, pick the most recent pending collaborator or first available
-      const pending = all.find((c) => c.status === 'INVITATION_PENDING') || all[0];
-      if (pending && pending.invitationToken) {
-        setToken(pending.invitationToken);
-        setCollaborator(pending);
-      } else if (pending) {
-        setCollaborator(pending);
-      } else {
-        setNotFound(true);
-      }
-      setLoading(false);
-      return;
-    }
-
-    const found = await getCollaboratorByInviteToken(targetToken);
-    if (found) {
-      setCollaborator(found);
-      setNotFound(false);
-    } else {
-      // Check if maybe it matched by ID
-      const byId = all.find((c) => c.id === targetToken);
-      if (byId) {
-        setCollaborator(byId);
-        setNotFound(false);
-      } else {
-        setNotFound(true);
-      }
-    }
+    const found = targetToken ? await getCollaboratorByInviteToken(targetToken) : null;
+    setCollaborator(found); setNotFound(!found);
     setLoading(false);
   };
 
@@ -168,18 +138,6 @@ export const AcceptCollaboratorInvitePage: React.FC<AcceptCollaboratorInvitePage
     setSubmitting(false);
 
     if (result.success && result.collaborator) {
-      if (result.collaborator.engineerId) {
-        sessionStorage.setItem('zenithrx_quantum_prefill_id', result.collaborator.engineerId);
-      }
-      if (result.collaborator.engineeringMasterKey) {
-        sessionStorage.setItem('zenithrx_quantum_prefill_key', result.collaborator.engineeringMasterKey);
-      }
-      if (result.collaborator.email) {
-        sessionStorage.setItem('zenithrx_quantum_prefill_email', result.collaborator.email);
-      }
-      if (result.mailtoLink) {
-        setMailtoFallbackLink(result.mailtoLink);
-      }
       setCollaborator(result.collaborator);
       setSuccessResult(result.collaborator);
     } else {
@@ -189,6 +147,7 @@ export const AcceptCollaboratorInvitePage: React.FC<AcceptCollaboratorInvitePage
 
   const emailData = collaborator ? generateCollaboratorEmailContent(collaborator) : null;
 
+  if(successResult) return <div className="p-8"><h1>Invitation accepted</h1><p>Sign in with your verified account to load your access.</p><button onClick={onNavigateLogin}>Sign in</button></div>;
   return (
     <div className="min-h-screen bg-[#F4F8F6] text-[#263B33] flex flex-col justify-between selection:bg-[#20A66A] selection:text-white">
       

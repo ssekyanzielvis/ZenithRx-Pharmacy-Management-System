@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import {Client,type ClientConfig} from 'pg';
+
+export async function testStockWorkflows(admin:Client,config:ClientConfig) {
+ const tenant=crypto.randomUUID(),foreign=crypto.randomUUID(),actor=crypto.randomUUID();
+ await admin.query("INSERT INTO tenants(id,name,slug,location,contact_phone,contact_email,package_tier) SELECT x,'Stock tests',x::text,'Test','Test','test@example.invalid','Starter' FROM unnest($1::uuid[]) x",[[tenant,foreign]]);
+ await admin.query('INSERT INTO auth.users(id,email,email_confirmed_at,raw_app_meta_data) VALUES($1,$2,now(),$3)',[actor,actor+'@example.invalid',{zenithrx:{version:1,role:'staff',rank_role:'Supervising Pharmacist',tenant_id:tenant,active:true}}]);
+ const command=async(kind:string,payload:any,key=crypto.randomUUID(),user=actor)=>{
+  const c=new Client(config);await c.connect();try {
+   await c.query('BEGIN');await c.query("SELECT set_config('request.jwt.claims',$1,true)",[JSON.stringify({sub:user,role:'authenticated'})]);await c.query('SET LOCAL ROLE authenticated');
+   const result=(await c.query('SELECT zenithrx_commit_operation($1,$2,$3,$4) AS result',[tenant,key,kind,payload])).rows[0].result;
+   await c.query('COMMIT');return result;
+  }catch(e){await c.query('ROLLBACK');throw e;}finally{await c.end();}
+ };
+ await command('cash_open',{till:'Synthetic stock test till',openingFloat:0});
+ let checks=0;const pass=(label:string)=>{checks++;console.log('PASS Phase 3 '+label);};
+ const loc=(await command('location_create',{name:'Receiving shelf'})).locationId;
+ const otherLoc=(await command('location_create',{name:'Dispensary'})).locationId;
+ const supplier=(await command('supplier_create',{name:'Recorded supplier',reference:crypto.randomUUID()})).supplierId;
+ assert.match(loc,/^[0-9a-f-]{36}$/);assert.match(otherLoc,/^[0-9a-f-]{36}$/);assert.match(supplier,/^[0-9a-f-]{36}$/);
+ const created=await command('inventory',{brandName:'Barcode medicine',genericName:'Test generic',barcode:crypto.randomUUID(),batchNumber:'OPENING',category:'Analgesics',shelfLocation:'Receiving shelf',costPrice:50,sellingPrice:100,stockQty:5,expiryDate:'2090-01-01',manufacturer:'Recorded manufacturer',unit:'tablet',reason:'Verified opening count'});
+ const drug=created.drug.id;
+ const lots=async()=> (await admin.query('SELECT * FROM stock_lots WHERE tenant_id=$1 AND drug_id=$2 ORDER BY expiry_date,id',[tenant,drug])).rows;
+ const balance=async()=>{
+  const row=(await admin.query('SELECT stock_qty,(SELECT sum(quantity)::integer FROM stock_lots WHERE drug_id=d.id AND tenant_id=d.tenant_id) AS batches FROM drugs d WHERE id=$1',[drug])).rows[0];
+  assert.equal(row.stock_qty,row.batches);return row.stock_qty;
+ };
+ assert.equal(await balance(),5);assert.equal((await lots()).length,1);pass('medicine creation and opening batch commit together');
+ await assert.rejects(command('inventory',{id:drug,batchNumber:'Changed identity'}),/Batch identity/);pass('medicine metadata cannot silently replace batch identity');
+ const po=await command('purchase_order_create',{supplierName:'Recorded supplier',supplierEmail:'test@example.invalid',items:[{drugId:drug,orderQty:10}]});
+ await command('po_supplier',{orderId:po.purchaseOrder.id,supplierId:supplier});
+ const receipt={orderId:po.purchaseOrder.id,reference:'DELIVERY-1',lines:[{orderItemId:po.purchaseOrder.purchase_order_items[0].id,quantity:6,batchNumber:'EARLY',expiryDate:'2080-01-01',locationId:loc}]};
+ const receiptKey=crypto.randomUUID();const received=await command('goods_receive',receipt,receiptKey);
+ assert.deepEqual(await command('goods_receive',receipt,receiptKey),received);assert.equal(await balance(),11);pass('supplier-linked partial receiving and replay add stock once');
+ await assert.rejects(command('goods_receive',receipt),/duplicate key/);assert.equal(await balance(),11);pass('supplier delivery reference prevents duplicate receipt with a new key');
+ await assert.rejects(command('goods_receive',{...receipt,reference:'OVER',lines:[{...receipt.lines[0],quantity:5}]}),/exceeds outstanding/);assert.equal(await balance(),11);pass('over-receiving rolls back receipt and quantities');
+ await assert.rejects(command('goods_receive',{...receipt,reference:'EXPIRED',lines:[{...receipt.lines[0],quantity:1,expiryDate:'2000-01-01',batchNumber:'EXPIRED'}]}),/Expired goods/);pass('expired goods receiving denied');
+ await admin.query("CREATE FUNCTION public.phase3_receipt_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.quantity=2 THEN RAISE EXCEPTION 'Injected receiving storage failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER phase3_receipt_fault BEFORE INSERT ON stock_receipt_lines FOR EACH ROW EXECUTE FUNCTION public.phase3_receipt_fault()");
+ await assert.rejects(command('goods_receive',{...receipt,reference:'FAULT',lines:[{...receipt.lines[0],quantity:1},{...receipt.lines[0],quantity:2,batchNumber:'FAULT-BATCH'}]}),/Injected receiving/);
+ assert.equal(await balance(),11);assert.equal(Number((await admin.query("SELECT count(*) FROM stock_receipts WHERE tenant_id=$1 AND reference='FAULT'",[tenant])).rows[0].count),0);
+ assert.equal((await admin.query('SELECT received_quantity FROM purchase_order_items WHERE id=$1',[receipt.lines[0].orderItemId])).rows[0].received_quantity,6);
+ await admin.query('DROP TRIGGER phase3_receipt_fault ON stock_receipt_lines; DROP FUNCTION public.phase3_receipt_fault()');pass('receiving storage failure rolls back lots order counters receipt and lines');
+ const sale=(quantity:number)=>({items:[{drugId:drug,quantity}],paymentMethod:'Cash',cashTendered:quantity*100});
+ const sold=await command('sale',sale(7));
+ const allocations=sold.transaction.pos_transaction_items[0].lot_allocations;
+ assert.deepEqual(allocations.map((x:any)=>[x.batchNumber,x.quantity]),[['EARLY',6],['OPENING',1]]);assert.equal(await balance(),4);pass('FEFO splits earliest batch first and records exact allocation');
+ let opening=(await lots()).find(x=>x.batch_number==='OPENING');
+ await command('lot_transfer',{lotId:opening.id,expectedRevision:opening.revision,quantity:2,locationId:otherLoc,reason:'Dispensary replenishment'});
+ assert.equal(await balance(),4);assert.equal((await lots()).filter(x=>x.batch_number==='OPENING').length,2);pass('transfer preserves total and batch identity across locations');
+ opening=(await lots()).find(x=>x.batch_number==='OPENING'&&x.location_id===otherLoc);
+ await command('lot_state',{lotId:opening.id,expectedRevision:opening.revision,state:'quarantined',reason:'Quality review'});
+ await assert.rejects(command('sale',sale(3)),/Insufficient available/);assert.equal(await balance(),4);pass('quarantine cannot be bypassed by aggregate stock');
+ const active=(await lots()).find(x=>x.batch_number==='OPENING'&&x.location_id===loc);
+ await command('lot_adjust',{lotId:active.id,expectedRevision:active.revision,quantity:3,reason:'Witnessed barcode stocktake'});assert.equal(await balance(),5);
+ await assert.rejects(command('lot_adjust',{lotId:active.id,expectedRevision:active.revision,quantity:99,reason:'Stale count'}),/Batch changed/);assert.equal(await balance(),5);pass('count reconciliation is auditable and rejects stale revisions');
+ const concurrent=await Promise.allSettled([command('sale',sale(2)),command('sale',sale(2))]);assert.equal(concurrent.filter(x=>x.status==='fulfilled').length,1);assert.equal(await balance(),3);pass('concurrent deductions cannot oversell available batches');
+ const foreignLoc=crypto.randomUUID();await admin.query("INSERT INTO stock_locations(id,tenant_id,name) VALUES($1,$2,'Foreign location')",[foreignLoc,foreign]);
+ const latest=(await lots()).find(x=>x.id===active.id);
+ await assert.rejects(command('lot_transfer',{lotId:latest.id,expectedRevision:latest.revision,quantity:1,locationId:foreignLoc,reason:'Invalid cross tenant'}),/same tenant/);assert.equal(await balance(),3);pass('cross-tenant transfer denied without losing stock');
+ const expired=await command('inventory',{brandName:'Expired opening count',genericName:'Test',barcode:crypto.randomUUID(),batchNumber:'EXPIRED-OPENING',category:'Analgesics',shelfLocation:'Receiving shelf',costPrice:50,sellingPrice:100,stockQty:1,expiryDate:'2000-01-01',manufacturer:'Test',unit:'tablet',reason:'Historical physical count'});
+ await assert.rejects(command('sale',{...sale(1),items:[{drugId:expired.drug.id,quantity:1}]}),/Insufficient available/);assert.equal(await balance(),3);pass('expired batch cannot be allocated despite aggregate stock');
+ await command('lot_state',{lotId:latest.id,expectedRevision:latest.revision,state:'restricted',reason:'Recorded restriction'});
+ await assert.rejects(command('sale',sale(1)),/Insufficient available/);pass('restricted batches are excluded from allocation');
+ const recallTarget=(await lots()).find(x=>x.id===latest.id);
+ await command('lot_state',{lotId:recallTarget.id,expectedRevision:recallTarget.revision,state:'recalled',reason:'Manufacturer recall reference TEST'});
+ assert((await lots()).filter(x=>x.batch_number==='OPENING').every(x=>x.state==='recalled'));
+ const recalled=(await lots()).find(x=>x.id===latest.id);
+ await assert.rejects(command('lot_state',{lotId:recalled.id,expectedRevision:recalled.revision,state:'quarantined',reason:'Attempted relabel'}),/cannot be released or relabelled/);
+ await assert.rejects(command('sale',sale(1)),/Insufficient available/);pass('recall blocks every location and cannot be relabelled to bypass it');
+ const countLots=(await lots()).filter(x=>x.batch_number==='OPENING');
+ const counts=countLots.map(x=>({lotId:x.id,expectedRevision:x.revision,quantity:x.quantity+1}));
+ await assert.rejects(command('lot_reconcile',{counts:[counts[0],{...counts[1],expectedRevision:0}],reason:'Reviewed stocktake'}),/Batch changed/);assert.equal(await balance(),3);
+ const countKey=crypto.randomUUID(),countPayload={counts,reason:'Reviewed stocktake'};
+ const posted=await command('lot_reconcile',countPayload,countKey);assert.equal(await balance(),5);assert.deepEqual(await command('lot_reconcile',countPayload,countKey),posted);assert.equal(await balance(),5);pass('multi-batch stocktake rolls back on conflict and commits once on retry');
+ const empty=await command('inventory',{brandName:'Archive test',genericName:'Test',barcode:crypto.randomUUID(),batchNumber:'OPENING',category:'Analgesics',shelfLocation:'Receiving shelf',costPrice:50,sellingPrice:100,stockQty:0,expiryDate:'2090-01-01',manufacturer:'Test',unit:'tablet',reason:'New zero stock medicine'});
+ pass('different medicines can share a manufacturer batch label without ID collisions');
+ const edited=await command('inventory',{id:empty.drug.id,brandName:'Edited medicine'});assert.equal(edited.drug.brand_name,'Edited medicine');
+ const archived=await command('inventory',{id:empty.drug.id,archived:true});assert.equal(archived.drug.archived,true);
+ await assert.rejects(command('inventory',{id:drug,archived:true}),/Reconcile all stock/);pass('medicine edits and zero-stock archival persist without deleting history');
+ const cashier=crypto.randomUUID();await admin.query('INSERT INTO auth.users(id,email,email_confirmed_at,raw_app_meta_data) VALUES($1,$2,now(),$3)',[cashier,cashier+'@example.invalid',{zenithrx:{version:1,role:'staff',rank_role:'POS Cashier / Dispenser',tenant_id:tenant,active:true}}]);
+ await assert.rejects(command('lot_adjust',{lotId:latest.id,expectedRevision:1,quantity:999,reason:'Forbidden'},crypto.randomUUID(),cashier),/Stock control permission/);pass('cashier cannot invoke stock commands directly');
+ const reader=new Client(config);await reader.connect();try{
+  await reader.query('BEGIN');await reader.query("SELECT set_config('request.jwt.claims',$1,true)",[JSON.stringify({sub:actor,role:'authenticated'})]);await reader.query('SET LOCAL ROLE authenticated');
+  assert.equal((await reader.query('SELECT id FROM stock_locations WHERE id=$1',[foreignLoc])).rows.length,0);
+  assert.equal((await reader.query('SELECT effective_state FROM stock_lot_availability WHERE drug_id=$1',[expired.drug.id])).rows[0].effective_state,'expired');
+  await assert.rejects(reader.query('UPDATE stock_lots SET quantity=999 WHERE id=$1',[latest.id]),/permission denied/);
+  await reader.query('ROLLBACK');
+ }finally{await reader.end();}pass('new-table RLS hides foreign locations and browser writes cannot bypass ledger');
+ const ledger=(await admin.query('SELECT * FROM stock_lot_movements WHERE tenant_id=$1',[tenant])).rows;
+ assert(ledger.length>8);assert(ledger.every(x=>x.actor_id===actor&&x.quantity_after===x.quantity_before+x.quantity_change));pass('every lot movement records verified actor and balanced quantities');
+ console.log(`${checks} Phase 3 stock checks passed`);
+}

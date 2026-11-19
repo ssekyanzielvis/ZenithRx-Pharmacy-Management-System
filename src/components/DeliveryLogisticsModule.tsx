@@ -75,56 +75,15 @@ export const DeliveryLogisticsModule: React.FC<DeliveryLogisticsModuleProps> = (
     }
   };
 
-  useEffect(() => {
-    const refreshOrders = (newArrival?: DeliveryOrder) => {
-      const orders = getDeliveryOrders(tenantId);
-      setDeliveries(orders);
-      if (newArrival) {
-        setIncomingOrderAlert(newArrival);
-        playNotificationChime();
-      }
-    };
+  const [dataError,setDataError]=useState('');
+  useEffect(()=>{let active=true;setDeliveries([]);const refresh=()=>{void getDeliveryOrders(tenantId).then(rows=>{if(active){setDeliveries(rows);setDataError('');}}).catch(error=>{if(active)setDataError(error.message);});};refresh();const timer=setInterval(refresh,30000);return ()=>{active=false;clearInterval(timer);};},[tenantId]);
 
-    refreshOrders();
-
-    const handleCustomOrder = (e: Event) => {
-      const custom = e as CustomEvent<DeliveryOrder>;
-      if (custom.detail) {
-        refreshOrders(custom.detail);
-      } else {
-        refreshOrders();
-      }
-    };
-
-    const handleStorageChange = (e: StorageEvent) => {
-      if (
-        e.key === 'zenithrx_delivery_orders_v1' ||
-        e.key === 'zenithrx_last_order_event_time' ||
-        e.key === 'zenithrx_patient_online_orders_v1'
-      ) {
-        const latest = getDeliveryOrders(tenantId);
-        setDeliveries(latest);
-        if (latest.length > 0) {
-          setIncomingOrderAlert(latest[0]);
-          playNotificationChime();
-        }
-      }
-    };
-
-    window.addEventListener('zenithrx_new_delivery_order', handleCustomOrder);
-    window.addEventListener('storage', handleStorageChange);
-
-    return () => {
-      window.removeEventListener('zenithrx_new_delivery_order', handleCustomOrder);
-      window.removeEventListener('storage', handleStorageChange);
-    };
-  }, [tenantId]);
-
-  const handleCreateDelivery = (e: React.FormEvent) => {
+  const handleCreateDelivery = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!patientName || !address || !itemsSummary) return;
 
-    const newOrder = createDeliveryOrder({
+    try {
+    const newOrder = await createDeliveryOrder({
       tenantId,
       pharmacyName,
       patientName,
@@ -150,15 +109,16 @@ export const DeliveryLogisticsModule: React.FC<DeliveryLogisticsModuleProps> = (
     setPatientPhone('');
     setAddress('');
     setItemsSummary('');
+    }catch(error){setDataError(error instanceof Error?error.message:'Dispatch failed.');}
   };
 
-  const handleVerifyOtp = (orderId: string) => {
+  const handleVerifyOtp = async (orderId: string) => {
     setOtpError('');
     setOtpSuccess('');
     const res = verifyDeliveryOtpAndComplete(orderId, otpInput);
     if (res.success) {
       setOtpSuccess(res.message);
-      setDeliveries(getDeliveryOrders(tenantId));
+      setDeliveries(await getDeliveryOrders(tenantId));
       setSelectedOrder(null);
       setOtpInput('');
     } else {
@@ -174,6 +134,7 @@ export const DeliveryLogisticsModule: React.FC<DeliveryLogisticsModuleProps> = (
       (d.assignedCourierName && d.assignedCourierName.toLowerCase().includes(searchQuery.toLowerCase()))
   );
 
+  if(dataError)return <div role="alert">{dataError}</div>;
   return (
     <div className="space-y-6">
       {/* Real-Time Incoming Order Banner */}

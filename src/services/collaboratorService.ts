@@ -159,164 +159,21 @@ export interface Collaborator {
   };
 }
 
-const MOCK_COLLABORATORS: Collaborator[] = [
-  {
-    id: 'USR-001',
-    tenantId: 'CLIENT-001',
-    tenantScope: 'CLIENT-001 (Mulago Care Pharmacy)',
-    fullName: 'Pharm. Moses Musoke',
-    email: 'm.musoke@mulagocare.ug',
-    phone: '+256 772 123456',
-    role: 'Supervisor / Pharmacist',
-    psuRegistrationNo: 'PSU/REG/2021/1042',
-    status: 'Active',
-    lastActive: 'Just now',
-    permissions: {
-      canDispense: true,
-      canOverrideStock: true,
-      canQuarantine: true,
-      canManagePricing: true,
-      canViewFinancials: true,
-      canInviteUsers: true,
-      canExportData: true,
-    },
-  },
-  {
-    id: 'USR-002',
-    tenantId: 'CLIENT-001',
-    tenantScope: 'CLIENT-001 (Mulago Care Pharmacy)',
-    fullName: 'Jane Nalubega',
-    email: 'jane.n@mulagocare.ug',
-    phone: '+256 752 987654',
-    role: 'Cashier / Dispenser',
-    psuRegistrationNo: 'PSU/DISP/2023/501',
-    status: 'Active',
-    lastActive: '12 mins ago',
-    permissions: {
-      canDispense: true,
-      canOverrideStock: false,
-      canQuarantine: true,
-      canManagePricing: false,
-      canViewFinancials: false,
-      canInviteUsers: false,
-      canExportData: false,
-    },
-  },
-  {
-    id: 'USR-003',
-    tenantId: 'CLIENT-001',
-    tenantScope: 'CLIENT-001 (Mulago Care Pharmacy)',
-    fullName: 'David Kintu',
-    email: 'd.kintu@mulagocare.ug',
-    phone: '+256 701 445566',
-    role: 'Inventory Manager',
-    status: 'Active',
-    lastActive: '45 mins ago',
-    permissions: {
-      canDispense: false,
-      canOverrideStock: true,
-      canQuarantine: true,
-      canManagePricing: false,
-      canViewFinancials: false,
-      canInviteUsers: false,
-      canExportData: true,
-    },
-  },
-  {
-    id: 'USR-004',
-    tenantId: 'CLIENT-001',
-    tenantScope: 'CLIENT-001 (Mulago Care Pharmacy)',
-    fullName: 'Grace Babirye',
-    email: 'g.babirye@mulagocare.ug',
-    phone: '+256 774 223344',
-    role: 'Finance Officer',
-    status: 'Active',
-    lastActive: '1 hour ago',
-    permissions: {
-      canDispense: false,
-      canOverrideStock: false,
-      canQuarantine: false,
-      canManagePricing: true,
-      canViewFinancials: true,
-      canInviteUsers: false,
-      canExportData: true,
-    },
-  },
-  {
-    id: 'USR-005',
-    tenantId: 'CLIENT-001',
-    tenantScope: 'Regulatory Scope: Central Uganda',
-    fullName: 'Inspector Brian Tugume',
-    email: 'brian.tugume@nda.or.ug',
-    phone: '+256 417 788100',
-    role: 'External Auditor (NDA)',
-    ndaLicenseNo: 'NDA-INSP-UG-092',
-    status: 'Active',
-    expiresAt: '2026-12-31',
-    lastActive: '2 days ago',
-    permissions: {
-      canDispense: false,
-      canOverrideStock: false,
-      canQuarantine: false,
-      canManagePricing: false,
-      canViewFinancials: false,
-      canInviteUsers: false,
-      canExportData: true,
-    },
-  },
-];
 
-export async function getCollaborators(tenantId = 'CLIENT-001'): Promise<Collaborator[]> {
-  if (tenantId === 'all') return [...MOCK_COLLABORATORS];
-  return MOCK_COLLABORATORS.filter((c) => c.tenantId === tenantId);
+const rankMap:Partial<Record<SystemRole,string>>={'Super Admin':'Super Admin','Tenant Admin':'Pharmacy Owner','Supervisor / Pharmacist':'Supervising Pharmacist','Inventory Manager':'Store & Inventory Manager','Cashier / Dispenser':'POS Cashier / Dispenser','Finance Officer':'Finance & Claims Officer','External Auditor (NDA)':'External Auditor (NDA)'};
+async function api(path:string,body?:unknown) {
+ const r=await fetch('/api/collaborators'+path,{method:body===undefined?'GET':'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
+ const d=await r.json();if(!r.ok || !d.success) throw new Error(d.error || 'Account management failed');return d;
 }
-
-export async function inviteCollaborator(
-  data: Omit<Collaborator, 'id' | 'status' | 'lastActive'>,
-  invitedBy = 'Super Admin / Pharmacist'
-): Promise<Collaborator> {
-  const newCollab: Collaborator = {
-    id: `USR-${Math.floor(Math.random() * 900 + 100)}`,
-    ...data,
-    status: 'Invited',
-    lastActive: 'Never',
-  };
-
-  MOCK_COLLABORATORS.push(newCollab);
-
-  await logAuditEvent({
-    tenantId: data.tenantId,
-    performedBy: invitedBy,
-    performedByName: invitedBy,
-    userRole: 'Tenant Admin',
-    action: 'create',
-    entityType: 'Collaborator',
-    entityId: newCollab.id,
-    severity: 'INFO',
-    notes: `Granted delegated role ${newCollab.role} to ${newCollab.fullName} (${newCollab.email}) with scope: ${newCollab.tenantScope || newCollab.tenantId}. Time-bound expiry: ${newCollab.expiresAt || 'Indefinite'}.`,
-  });
-
-  return newCollab;
+function map(c:any):Collaborator {return {...c,phone:'',role:Object.entries(rankMap).find(([,rank])=>rank===c.rankRole)?.[0] as SystemRole,status:c.status==='ACTIVE'?'Active':c.status==='INVITATION_PENDING'?'Invited':'Suspended',lastActive:'Unavailable',permissions:{canDispense:false,canOverrideStock:false,canQuarantine:false,canManagePricing:false,canViewFinancials:false,canInviteUsers:false,canExportData:false}};}
+export async function getCollaborators(tenantId?:string):Promise<Collaborator[]> {const list=(await api('')).collaborators.map(map);return !tenantId || tenantId==='all'?list:list.filter((c:Collaborator)=>c.tenantId===tenantId);}
+export async function inviteCollaborator(data:Omit<Collaborator,'id'|'status'|'lastActive'>,_actor?:string):Promise<Collaborator> {
+ const rankRole=rankMap[data.role];if(!rankRole) throw new Error('This role requires administrator review.');
+ const d=await api('/invitations',{email:data.email,fullName:data.fullName,tenantId:data.tenantId,rankRole,expiresAt:data.expiresAt});
+ await api('/send-invite-email',{id:d.collaborator.id,token:d.invitationToken});
+ return map(d.collaborator);
 }
-
-export async function updateCollaboratorStatus(
-  id: string,
-  newStatus: Collaborator['status'],
-  updatedBy = 'Tenant Admin'
-): Promise<void> {
-  const target = MOCK_COLLABORATORS.find((c) => c.id === id);
-  if (target) {
-    target.status = newStatus;
-    await logAuditEvent({
-      tenantId: target.tenantId,
-      performedBy: updatedBy,
-      performedByName: updatedBy,
-      userRole: 'Tenant Admin',
-      action: 'update',
-      entityType: 'Collaborator',
-      entityId: target.id,
-      severity: newStatus === 'Suspended' ? 'WARNING' : 'INFO',
-      notes: `Collaborator access for ${target.fullName} status updated to ${newStatus}.`,
-    });
-  }
+export async function updateCollaboratorStatus(id:string,status:Collaborator['status'],_actor?:string):Promise<void> {
+ if(status!=='Suspended') throw new Error('Activation requires a new verified invitation.');
+ await api('/'+encodeURIComponent(id)+'/revoke',{});
 }

@@ -22,8 +22,8 @@ export interface DrugWithFefo extends DrugItem {
 
 export interface UseStockInventoryProps {
   drugs: DrugItem[];
-  onAddDrug: (drug: DrugItem) => void;
-  onUpdateDrug: (drug: DrugItem) => void;
+  onAddDrug: (drug: DrugItem) => Promise<void>;
+  onUpdateDrug: (drug: DrugItem, reason?: string, expectedStock?: number) => Promise<void>;
   onBulkAddDrugs?: (drugs: DrugItem[]) => void;
 }
 
@@ -174,12 +174,12 @@ export function useStockInventory({
     );
   }, [enrichedDrugs]);
 
-  const handleQuickStockAdjust = useCallback((drug: DrugItem, newQty: number) => {
+  const handleQuickStockAdjust = useCallback(async (drug: DrugItem, newQty: number, reason?: string) => {
     const updated: DrugItem = {
       ...drug,
       stockQty: Math.max(0, newQty),
     };
-    onUpdateDrug(updated);
+    await onUpdateDrug(updated, reason, drug.stockQty);
   }, [onUpdateDrug]);
 
   return {

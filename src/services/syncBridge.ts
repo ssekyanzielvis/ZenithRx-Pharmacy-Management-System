@@ -12,6 +12,7 @@
  */
 
 import { AUTH_CHANGE_EVENT, getAuthToken } from './authSession';
+import {isReferenceSyncKey} from '../lib/syncPolicy';
 
 export type SyncState = 'idle' | 'connecting' | 'live' | 'offline' | 'signed-out';
 
@@ -37,7 +38,7 @@ const nativeSet = Storage.prototype.setItem;
 const nativeGet = Storage.prototype.getItem;
 
 function isShared(key: string): boolean {
-  return /^zenithrx_[\w\-.:]{1,120}$/.test(key) && !DENY_PATTERNS.some((p) => p.test(key));
+  return isReferenceSyncKey(key);
 }
 
 function clientId(): string {

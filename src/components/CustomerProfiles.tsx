@@ -39,7 +39,8 @@ import { PatientMedicationTimeline } from './PatientMedicationTimeline';
 
 interface CustomerProfilesProps {
   customers: CustomerProfile[];
-  onAddCustomer: (customer: CustomerProfile) => void;
+  onAddCustomer: (customer: CustomerProfile) => Promise<void>;
+  onUpdateCustomer: (customer: CustomerProfile) => Promise<CustomerProfile>;
   pharmacyName?: string;
   pharmacyPhone?: string;
 }
@@ -75,6 +76,7 @@ export const calculateAgeFromDob = (dobString?: string) => {
 export const CustomerProfiles: React.FC<CustomerProfilesProps> = ({
   customers: initialCustomers,
   onAddCustomer,
+  onUpdateCustomer,
   pharmacyName = 'ZenithRx Pharmacy',
   pharmacyPhone = '+256 774 607782',
 }) => {
@@ -93,6 +95,7 @@ export const CustomerProfiles: React.FC<CustomerProfilesProps> = ({
     showAddMedModal,
     setShowAddMedModal,
     lastDispatchedInfo,
+    writeError,
     generateWhatsAppLink,
     handleDispatchWhatsAppRefill,
     handleMarkMedicationRefilled,
@@ -103,6 +106,7 @@ export const CustomerProfiles: React.FC<CustomerProfilesProps> = ({
     pharmacyName,
     pharmacyPhone,
     onAddCustomer,
+    onUpdateCustomer,
   });
 
   // Add Patient Form State
@@ -167,9 +171,12 @@ export const CustomerProfiles: React.FC<CustomerProfilesProps> = ({
     }));
   };
 
-  const handleSubmitNewPatient = (e: React.FormEvent) => {
+  const [saveError,setSaveError]=useState('');
+  const handleSubmitNewPatient = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.name || !formData.phone) return;
+    setSaveError('');
+    try {
 
     const calculatedAge = formData.dateOfBirth
       ? calculateAgeFromDob(formData.dateOfBirth).years
@@ -179,24 +186,24 @@ export const CustomerProfiles: React.FC<CustomerProfilesProps> = ({
       id: `CUST-${Math.floor(Math.random() * 900 + 100)}`,
       name: formData.name,
       phone: formData.phone,
-      email: formData.email || `${formData.name.toLowerCase().replace(/\s+/g, '.')}@gmail.com`,
+      email: formData.email || '',
       dateOfBirth: formData.dateOfBirth,
       age: calculatedAge,
       gender: formData.gender as 'Male' | 'Female',
       bloodGroup: formData.bloodGroup || 'O+',
       allergies: formData.allergies || [],
       chronicConditions: formData.chronicConditions || [],
-      activePrescriptionsCount: 1,
-      totalPurchasesCount: 1,
-      totalAmountSpent: 35000,
-      loyaltyPoints: Number(formData.loyaltyPoints) || 100,
+      activePrescriptionsCount: 0,
+      totalPurchasesCount: 0,
+      totalAmountSpent: 0,
+      loyaltyPoints: 0,
       lastVisit: new Date().toISOString().split('T')[0],
       insuranceProvider: formData.insuranceProvider,
       policyNumber: formData.policyNumber,
       chronicMedications: [],
     };
 
-    handleCreateCustomer(newCust);
+    await handleCreateCustomer(newCust);
     setFormData({
       name: '',
       phone: '+256 7',
@@ -210,23 +217,27 @@ export const CustomerProfiles: React.FC<CustomerProfilesProps> = ({
       policyNumber: 'JUB-0000',
       loyaltyPoints: 100,
     });
+    }catch(error){setSaveError(error instanceof Error?error.message:'Patient could not be saved.');}
   };
 
-  const handleSubmitNewMedication = (e: React.FormEvent) => {
+  const handleSubmitNewMedication = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCustomer || !medFormData.drugName.trim()) return;
 
-    handleAddChronicMedication(selectedCustomer.id, medFormData);
+    try {
+    await handleAddChronicMedication(selectedCustomer.id, medFormData);
     setMedFormData({
       drugName: '',
       dosage: '1 tablet',
       frequency: 'Once daily with water',
       daysSupply: 30,
     });
+    }catch(error){setSaveError(error instanceof Error?error.message:'Medication history could not be saved.');}
   };
 
   return (
     <div className="space-y-6">
+      {(saveError || writeError) && <p role="alert">{saveError || writeError}</p>}
       {/* ─── Top Banner & Refill Engine Header ───────────────────────────────── */}
       <div className="bg-white rounded-2xl p-6 text-slate-900 border border-slate-200 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
@@ -665,10 +676,10 @@ export const CustomerProfiles: React.FC<CustomerProfilesProps> = ({
                                   handleMarkMedicationRefilled(selectedCustomer.id, med.drugName)
                                 }
                                 className="px-3 py-1.5 bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/60 dark:hover:bg-sky-900 text-sky-700 dark:text-sky-300 font-bold rounded-lg flex items-center gap-1 text-xs border border-sky-200 dark:border-sky-800"
-                                title="Dispense & advance next refill date by 30 days (+50 pts)"
+                                title="Refills require verified prescription dispensing"
                               >
                                 <Check className="w-3.5 h-3.5" />
-                                <span>Mark Refilled (+50 Pts)</span>
+                                <span>Record Refill</span>
                               </button>
                             </div>
                           </div>

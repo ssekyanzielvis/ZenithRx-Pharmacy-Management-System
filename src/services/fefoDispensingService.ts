@@ -1,3 +1,4 @@
+import {loadStockSnapshot,stockStatus} from './stockControlService';
 /**
  * fefoDispensingService.ts — ZenithRx Active FEFO (First Expired, First Out) Dispensing & Batch Optimization Engine
  * Technical Standards: Good Pharmacy Practice (GPP) & NDA Guidelines on Stock Rotation (§11.6, §11.20)
@@ -50,183 +51,6 @@ export interface FefoRecommendationResult {
   guidanceMessage: string;
 }
 
-// Master Multi-Batch Active Stock Database
-const MASTER_BATCH_DATABASE: Record<string, ActiveDrugBatch[]> = {
-  // Augmentin / Amoxiclav 625mg
-  'DRUG-001': [
-    {
-      id: 'BAT-AUG-01',
-      drugId: 'DRUG-001',
-      batchNumber: 'AUG-2027A',
-      brandName: 'Augmentin 625mg',
-      genericName: 'Amoxicillin + Clavulanate Potassium',
-      expiryDate: '2027-01-15', // Jan 2027 (Earlier expiry -> Batch A)
-      quantityAvailable: 40,
-      shelfLocation: 'Rack A-02 (Bin 1)',
-      unitPriceUgx: 1250,
-      costPriceUgx: 850,
-      status: 'available',
-      supplierName: 'GlaxoSmithKline Direct',
-    },
-    {
-      id: 'BAT-AUG-02',
-      drugId: 'DRUG-001',
-      batchNumber: 'AUG-2027B',
-      brandName: 'Augmentin 625mg',
-      genericName: 'Amoxicillin + Clavulanate Potassium',
-      expiryDate: '2027-06-30', // Jun 2027 (Later expiry -> Batch B)
-      quantityAvailable: 100,
-      shelfLocation: 'Rack A-02 (Bin 2)',
-      unitPriceUgx: 1250,
-      costPriceUgx: 850,
-      status: 'available',
-      supplierName: 'GlaxoSmithKline Direct',
-    },
-    {
-      id: 'BAT-AUG-03',
-      drugId: 'DRUG-001',
-      batchNumber: 'AUG-2027C',
-      brandName: 'Augmentin 625mg',
-      genericName: 'Amoxicillin + Clavulanate Potassium',
-      expiryDate: '2027-12-31', // Dec 2027 (Batch C)
-      quantityAvailable: 150,
-      shelfLocation: 'Bulk Store Room 1',
-      unitPriceUgx: 1250,
-      costPriceUgx: 850,
-      status: 'available',
-      supplierName: 'GlaxoSmithKline Direct',
-    },
-  ],
-
-  // Metformin 850mg
-  'DRUG-002': [
-    {
-      id: 'BAT-MET-01',
-      drugId: 'DRUG-002',
-      batchNumber: 'MET-2027A',
-      brandName: 'Glucophage 850mg',
-      genericName: 'Metformin Hydrochloride',
-      expiryDate: '2027-02-28', // Feb 2027
-      quantityAvailable: 60,
-      shelfLocation: 'Rack B-01 (Bin 1)',
-      unitPriceUgx: 680,
-      costPriceUgx: 420,
-      status: 'available',
-      supplierName: 'Merck Healthcare',
-    },
-    {
-      id: 'BAT-MET-02',
-      drugId: 'DRUG-002',
-      batchNumber: 'MET-2027B',
-      brandName: 'Glucophage 850mg',
-      genericName: 'Metformin Hydrochloride',
-      expiryDate: '2027-09-30', // Sep 2027
-      quantityAvailable: 120,
-      shelfLocation: 'Rack B-01 (Bin 2)',
-      unitPriceUgx: 680,
-      costPriceUgx: 420,
-      status: 'available',
-      supplierName: 'Merck Healthcare',
-    },
-  ],
-
-  // Panadol Extra
-  'DRUG-003': [
-    {
-      id: 'BAT-PAN-01',
-      drugId: 'DRUG-003',
-      batchNumber: 'PAN-2027A',
-      brandName: 'Panadol Extra',
-      genericName: 'Paracetamol + Caffeine',
-      expiryDate: '2027-01-31', // Jan 2027
-      quantityAvailable: 80,
-      shelfLocation: 'Front OTC Shelf 1',
-      unitPriceUgx: 200,
-      costPriceUgx: 120,
-      status: 'available',
-      supplierName: 'Haleon / GSK',
-    },
-    {
-      id: 'BAT-PAN-02',
-      drugId: 'DRUG-003',
-      batchNumber: 'PAN-2027B',
-      brandName: 'Panadol Extra',
-      genericName: 'Paracetamol + Caffeine',
-      expiryDate: '2027-08-10', // Aug 2027
-      quantityAvailable: 250,
-      shelfLocation: 'Front OTC Shelf 2',
-      unitPriceUgx: 200,
-      costPriceUgx: 120,
-      status: 'available',
-      supplierName: 'Haleon / GSK',
-    },
-  ],
-
-  // Norvasc 5mg
-  'DRUG-004': [
-    {
-      id: 'BAT-NOR-01',
-      drugId: 'DRUG-004',
-      batchNumber: 'NOR-2026-X8',
-      brandName: 'Norvasc 5mg',
-      genericName: 'Amlodipine Besylate',
-      expiryDate: '2026-11-30', // Nov 2026 (Expiring earlier)
-      quantityAvailable: 18,
-      shelfLocation: 'Rack C-04',
-      unitPriceUgx: 980,
-      costPriceUgx: 650,
-      status: 'available',
-      supplierName: 'Pfizer East Africa',
-    },
-    {
-      id: 'BAT-NOR-02',
-      drugId: 'DRUG-004',
-      batchNumber: 'NOR-2027-A3',
-      brandName: 'Norvasc 5mg',
-      genericName: 'Amlodipine Besylate',
-      expiryDate: '2027-07-31', // Jul 2027
-      quantityAvailable: 90,
-      shelfLocation: 'Rack C-04 (Top Bin)',
-      unitPriceUgx: 980,
-      costPriceUgx: 650,
-      status: 'available',
-      supplierName: 'Pfizer East Africa',
-    },
-  ],
-
-  // Ventolin Evohaler
-  'DRUG-005': [
-    {
-      id: 'BAT-VEN-01',
-      drugId: 'DRUG-005',
-      batchNumber: 'VEN-2026-09',
-      brandName: 'Ventolin Evohaler 100mcg',
-      genericName: 'Salbutamol Sulfate Inhaler',
-      expiryDate: '2026-12-15', // Dec 2026
-      quantityAvailable: 8,
-      shelfLocation: 'Rack R-01',
-      unitPriceUgx: 1450,
-      costPriceUgx: 950,
-      status: 'available',
-      supplierName: 'GSK',
-    },
-    {
-      id: 'BAT-VEN-02',
-      drugId: 'DRUG-005',
-      batchNumber: 'VEN-2027-05',
-      brandName: 'Ventolin Evohaler 100mcg',
-      genericName: 'Salbutamol Sulfate Inhaler',
-      expiryDate: '2027-05-30', // May 2027
-      quantityAvailable: 35,
-      shelfLocation: 'Rack R-01 (Bin B)',
-      unitPriceUgx: 1450,
-      costPriceUgx: 950,
-      status: 'available',
-      supplierName: 'GSK',
-    },
-  ],
-};
-
 /**
  * Format a date string (YYYY-MM-DD) into readable Month Year (e.g. "Jan 2027")
  */
@@ -252,51 +76,17 @@ export function getDaysUntilExpiry(expiryDateStr: string): number {
 }
 
 export class FefoDispensingService {
-  private batchesStore: Record<string, ActiveDrugBatch[]> = { ...MASTER_BATCH_DATABASE };
+  private batchesStore: Record<string, ActiveDrugBatch[]> = {};
 
   /**
    * Retrieves all batches for a drug, sorted strictly by FEFO (Earliest Expiry First)
    */
-  public getBatchesForDrug(drugId: string, drugNameFallback?: string): ActiveDrugBatch[] {
-    let list = this.batchesStore[drugId];
-    if (!list || list.length === 0) {
-      // Generate default multi-batch set for any ad-hoc drug
-      const dName = drugNameFallback || `Drug ${drugId}`;
-      list = [
-        {
-          id: `BAT-${drugId}-A`,
-          drugId,
-          batchNumber: `BAT-${drugId}-2027A`,
-          brandName: dName,
-          genericName: dName,
-          expiryDate: '2027-01-31', // Jan 2027 (Batch A)
-          quantityAvailable: 50,
-          shelfLocation: 'Dispensary Shelf A-01',
-          unitPriceUgx: 1000,
-          costPriceUgx: 650,
-          status: 'available',
-          supplierName: 'Verified NDA Distributor',
-        },
-        {
-          id: `BAT-${drugId}-B`,
-          drugId,
-          batchNumber: `BAT-${drugId}-2027B`,
-          brandName: dName,
-          genericName: dName,
-          expiryDate: '2027-06-30', // Jun 2027 (Batch B)
-          quantityAvailable: 120,
-          shelfLocation: 'Dispensary Shelf A-02',
-          unitPriceUgx: 1000,
-          costPriceUgx: 650,
-          status: 'available',
-          supplierName: 'Verified NDA Distributor',
-        },
-      ];
-      this.batchesStore[drugId] = list;
-    }
-
-    // Sort strictly by expiryDate ascending (FEFO)
-    return [...list].sort((a, b) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime());
+  public getBatchesForDrug(drugId: string, drugNameFallback?: string): ActiveDrugBatch[] {return [...(this.batchesStore[drugId]||[])].sort((a,b)=>a.expiryDate.localeCompare(b.expiryDate)||a.id.localeCompare(b.id));}
+  public async loadBatches(drugId:string):Promise<void> {
+   this.batchesStore={};
+   const data=await loadStockSnapshot();const medicine=data.medicines.find(d=>d.id===drugId);
+   if(!medicine)throw new Error('Medicine is not available in this tenant.');
+   this.batchesStore[drugId]=data.lots.filter(l=>l.drug_id===drugId).map(l=>({id:l.id,drugId,batchNumber:l.batch_number,brandName:medicine.brand_name,genericName:medicine.generic_name,expiryDate:l.expiry_date,quantityAvailable:l.quantity,shelfLocation:data.locations.find(x=>x.id===l.location_id)?.name||'',unitPriceUgx:Number(medicine.selling_price),costPriceUgx:Number(medicine.cost_price),status:stockStatus(l)==='available'?'available':stockStatus(l)==='expired'?'expired':l.state==='recalled'?'recalled':'quarantined',supplierName:data.suppliers.find(x=>x.id===l.supplier_id)?.name}));
   }
 
   /**
@@ -437,16 +227,7 @@ export class FefoDispensingService {
   /**
    * Deduct stock upon confirmed dispensing
    */
-  public deductBatchStock(drugId: string, batchNumber: string, quantityToDeduct: number): boolean {
-    const list = this.batchesStore[drugId];
-    if (!list) return false;
-
-    const batch = list.find((b) => b.batchNumber === batchNumber || b.id === batchNumber);
-    if (!batch) return false;
-
-    batch.quantityAvailable = Math.max(0, batch.quantityAvailable - quantityToDeduct);
-    return true;
-  }
+  public deductBatchStock(drugId: string, batchNumber: string, quantityToDeduct: number): boolean {throw new Error('Batch deduction must commit with the sale or dispensing transaction.');}
 }
 
 export const fefoDispensingService = new FefoDispensingService();

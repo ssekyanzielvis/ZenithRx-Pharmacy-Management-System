@@ -1,3 +1,4 @@
+import {Dialog} from './ui/DesignSystem';
 /**
  * StockInventory.tsx — ZenithRx FEFO Stock & Batch Control Center
  * Clean Architecture: Presentation Layer
@@ -38,9 +39,10 @@ import {
 
 interface StockInventoryProps {
   drugs: DrugItem[];
-  onAddDrug: (drug: DrugItem) => void;
-  onUpdateDrug: (drug: DrugItem) => void;
+  onAddDrug: (drug: DrugItem) => Promise<void>;
+  onUpdateDrug: (drug: DrugItem, reason?: string, expectedStock?: number) => Promise<void>;
   openBarcodeScanner: () => void;
+  onManageBatches?: () => void;
 }
 
 export const StockInventory: React.FC<StockInventoryProps> = ({
@@ -48,6 +50,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
   onAddDrug,
   onUpdateDrug,
   openBarcodeScanner,
+  onManageBatches,
 }) => {
   const {
     searchTerm,
@@ -95,18 +98,18 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
   const [formData, setFormData] = useState<Partial<DrugItem>>({
     brandName: '',
     genericName: '',
-    barcode: `${Math.floor(Math.random() * 9000000000000 + 1000000000000)}`,
-    batchNumber: 'BATCH-2026-01',
-    category: 'Antibiotics',
-    shelfLocation: 'Rack A-01',
-    costPrice: 5000,
-    sellingPrice: 8000,
-    stockQty: 50,
-    reorderLevel: 15,
-    expiryDate: '2027-12-31',
-    manufacturer: 'Uganda Pharma Dist',
+    barcode: '',
+    batchNumber: '',
+    category: undefined,
+    shelfLocation: '',
+    costPrice: 0,
+    sellingPrice: 0,
+    stockQty: 0,
+    reorderLevel: 0,
+    expiryDate: '',
+    manufacturer: '',
     prescriptionRequired: false,
-    unit: 'pack (30 tablets)',
+    unit: '',
   });
 
   // Stock Adjustment Form State
@@ -118,24 +121,34 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
   const [importParsedDrugs, setImportParsedDrugs] = useState<Omit<DrugItem, 'id'>[]>([]);
   const [importErrors, setImportErrors] = useState<string[]>([]);
   const [importSuccess, setImportSuccess] = useState(false);
+  const [saveError,setSaveError]=useState('');
+  const [savePending,setSavePending]=useState(false);
+  const saving=useRef(false);
+  const importCompleted=useRef(new Set<number>());
+  const save=async(action:()=>Promise<void>)=>{
+    if(saving.current)return;
+    saving.current=true;setSavePending(true);setSaveError('');
+    try{await action();}catch(error){setSaveError(error instanceof Error?error.message:'Save failed. Review and retry.');}
+    finally{saving.current=false;setSavePending(false);}
+  };
 
   const handleOpenAddModal = () => {
     setEditingDrug(null);
     setFormData({
       brandName: '',
       genericName: '',
-      barcode: `${Math.floor(Math.random() * 9000000000000 + 1000000000000)}`,
-      batchNumber: `BAT-${Date.now().toString().slice(-4)}`,
-      category: 'Antibiotics',
-      shelfLocation: 'Rack A-01',
-      costPrice: 5000,
-      sellingPrice: 8000,
-      stockQty: 50,
-      reorderLevel: 15,
-      expiryDate: '2027-12-31',
-      manufacturer: 'Uganda Pharma Dist',
+      barcode: '',
+      batchNumber: '',
+      category: undefined,
+      shelfLocation: '',
+      costPrice: 0,
+      sellingPrice: 0,
+      stockQty: 0,
+      reorderLevel: 0,
+      expiryDate: '',
+      manufacturer: '',
       prescriptionRequired: false,
-      unit: 'pack (30 tablets)',
+      unit: '',
     });
     setShowAddModal(true);
   };
@@ -155,28 +168,31 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.brandName || !formData.genericName) return;
-
+    void save(async()=>{
     if (editingDrug) {
-      onUpdateDrug({
+      await onUpdateDrug({
         ...editingDrug,
         ...(formData as DrugItem),
-      });
+      }, 'Reviewed inventory edit', editingDrug.stockQty);
     } else {
       const newDrug: DrugItem = {
-        id: `DRUG-${Math.floor(Math.random() * 9000 + 1000)}`,
+        id: crypto.randomUUID(),
         ...(formData as DrugItem),
       };
-      onAddDrug(newDrug);
+      await onAddDrug(newDrug);
     }
     setShowAddModal(false);
+    });
   };
 
   const handleAdjustSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    void save(async()=>{
     if (adjustingDrug) {
-      handleQuickStockAdjust(adjustingDrug, adjustQty);
+      await handleQuickStockAdjust(adjustingDrug, adjustQty, adjustReason);
       setShowAdjustModal(false);
     }
+    });
   };
 
   const handleCSVUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -187,6 +203,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
     reader.onload = (event) => {
       const text = event.target?.result as string;
       const { drugs: parsed, errors } = parseCSVToDrugs(text);
+      importCompleted.current.clear();
       setImportParsedDrugs(parsed);
       setImportErrors(errors);
     };
@@ -195,12 +212,15 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
 
   const handleConfirmImport = () => {
     if (importParsedDrugs.length === 0) return;
-    importParsedDrugs.forEach((d, idx) => {
-      onAddDrug({
-        id: `DRUG-IMP-${Date.now()}-${idx}`,
+    void save(async()=>{
+    for (const [idx,d] of importParsedDrugs.entries()) {
+      if(importCompleted.current.has(idx))continue;
+      await onAddDrug({
+        id: `DRUG-IMP-${idx}`,
         ...d,
       });
-    });
+      importCompleted.current.add(idx);
+    }
     setImportSuccess(true);
     setTimeout(() => {
       setImportSuccess(false);
@@ -208,6 +228,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
       setImportParsedDrugs([]);
       setImportErrors([]);
     }, 1500);
+    });
   };
 
   const toggleSort = (field: 'name' | 'stock' | 'expiry' | 'value') => {
@@ -221,6 +242,8 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
 
   return (
     <div className="space-y-6">
+      <div className="p-4 rounded bg-blue-50 text-blue-950">Medicine totals are physical counts, including held stock. Review available quantities, expiry, receiving and stocktakes in batch stock control. <button type="button" className="underline p-3" onClick={onManageBatches}>Open batch stock control</button></div>
+      {saveError && <p role="alert" className="text-red-700">{saveError} CSV rows already confirmed remain saved; retry continues with remaining rows.</p>}
       {/* ─── Financial Valuation & Safety Metrics Banner ───────────────────── */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Total Cost Valuation */}
@@ -245,14 +268,14 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
             <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
               Potential Retail Turnover
             </span>
-            <div className="text-xl font-bold text-green-600 dark:text-green-400 mt-1">
+            <div className="text-xl font-bold text-green-700 dark:text-green-400 mt-1">
               {formatUGX(metrics.totalSellingVal)}
             </div>
-            <p className="text-xs text-green-600 font-semibold mt-0.5">
+            <p className="text-xs text-green-700 font-semibold mt-0.5">
               ~{metrics.overallMargin}% Est. Gross Margin
             </p>
           </div>
-          <div className="p-3 bg-green-50 dark:bg-green-950/40 text-green-600 dark:text-green-400 rounded-xl">
+          <div className="p-3 bg-green-50 dark:bg-green-950/40 text-green-700 dark:text-green-400 rounded-xl">
             <TrendingUp className="w-6 h-6" />
           </div>
         </div>
@@ -282,7 +305,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
             <div className="text-xl font-bold text-red-600 dark:text-red-400 mt-1">
               {metrics.fefoCriticalCount + metrics.fefoWarningCount} Batches
             </div>
-            <p className="text-xs text-red-500 font-medium mt-0.5">
+            <p className="text-xs text-red-700 font-medium mt-0.5">
               {metrics.fefoCriticalCount} critical (&lt;30d) • {metrics.fefoWarningCount} warning
             </p>
           </div>
@@ -299,7 +322,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
           {/* Search Box */}
           <div className="relative flex-1 max-w-xl">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
+            <input aria-label="Search by brand name, generic name, batch#, NDC or barcode..."
               type="text"
               placeholder="Search by brand name, generic name, batch#, NDC or barcode..."
               value={searchTerm}
@@ -307,7 +330,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
               className="w-full pl-10 pr-10 py-2.5 text-xs sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-900 dark:text-slate-100 placeholder-slate-400"
             />
             {searchTerm && (
-              <button
+              <button aria-label="Clear medicine search"
                 onClick={() => setSearchTerm('')}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1"
               >
@@ -347,7 +370,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
 
             <button
               onClick={handleOpenAddModal}
-              className="px-4 py-2 text-xs font-bold bg-[#16A34A] hover:bg-green-700 text-white rounded-xl shadow-md transition-all flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 text-xs font-bold bg-[#096b4d] hover:bg-green-700 text-white rounded-xl shadow-md transition-all flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>Add Medication</span>
@@ -396,7 +419,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
           {/* Category Dropdown & Quick Filter */}
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold text-slate-500 whitespace-nowrap">Category:</span>
-            <select
+            <select aria-label="Therapeutic category"
               value={selectedCategory}
               onChange={(e) => setSelectedCategory(e.target.value)}
               className="px-3 py-1.5 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
@@ -600,14 +623,14 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
 
       {/* ─── Modal 1: Add / Edit Drug Item ─────────────────────────────────── */}
       {showAddModal && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <Dialog busy={savePending} title="Medicine record" onClose={()=>setShowAddModal(false)}>{savePending&&<p role="status" className="zr-loading">Saving. Wait for confirmation.</p>}{saveError&&<p role="alert" className="zr-feedback zr-feedback--error">{saveError} Your entered values remain available for review and retry.</p>}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
             <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-slate-50 text-slate-900">
               <h3 className="font-bold text-base flex items-center gap-2">
                 <Package className="w-5 h-5 text-blue-600" />
                 {editingDrug ? 'Edit Drug Master Record' : 'Register New Drug in Inventory'}
               </h3>
-              <button
+              <button aria-label="Close dialog"
                 onClick={() => setShowAddModal(false)}
                 className="text-slate-400 hover:text-slate-700 p-1 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
               >
@@ -619,7 +642,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="font-bold text-slate-700 dark:text-slate-300">Brand Name *</label>
-                  <input
+                  <input aria-label="Brand Name *"
                     type="text"
                     required
                     value={formData.brandName || ''}
@@ -631,7 +654,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
 
                 <div>
                   <label className="font-bold text-slate-700 dark:text-slate-300">Generic / INN Name *</label>
-                  <input
+                  <input aria-label="Generic / INN Name *"
                     type="text"
                     required
                     value={formData.genericName || ''}
@@ -643,11 +666,13 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
 
                 <div>
                   <label className="font-bold text-slate-700 dark:text-slate-300">Category</label>
-                  <select
-                    value={formData.category || 'Antibiotics'}
+                  <select aria-label="Category"
+                    required
+                    value={formData.category || ''}
                     onChange={(e) => setFormData({ ...formData, category: e.target.value as any })}
                     className="w-full mt-1 p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                   >
+                    <option value="">Choose category</option>
                     {categories.filter((c) => c !== 'All').map((cat) => (
                       <option key={cat} value={cat}>{cat}</option>
                     ))}
@@ -656,10 +681,11 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
 
                 <div>
                   <label className="font-bold text-slate-700 dark:text-slate-300">Batch Number *</label>
-                  <input
+                  <input aria-label="Batch Number *"
                     type="text"
                     required
                     value={formData.batchNumber || ''}
+                    disabled={!!editingDrug}
                     onChange={(e) => setFormData({ ...formData, batchNumber: e.target.value })}
                     className="w-full mt-1 p-2.5 font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                   />
@@ -667,7 +693,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
 
                 <div>
                   <label className="font-bold text-slate-700 dark:text-slate-300">Cost Price (UGX) *</label>
-                  <input
+                  <input aria-label="Cost Price (UGX) *"
                     type="number"
                     required
                     value={formData.costPrice || ''}
@@ -678,7 +704,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
 
                 <div>
                   <label className="font-bold text-slate-700 dark:text-slate-300">Selling Price (UGX) *</label>
-                  <input
+                  <input aria-label="Selling Price (UGX) *"
                     type="number"
                     required
                     value={formData.sellingPrice || ''}
@@ -689,7 +715,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
 
                 <div>
                   <label className="font-bold text-slate-700 dark:text-slate-300">Initial Stock Quantity *</label>
-                  <input
+                  <input aria-label="Initial Stock Quantity *"
                     type="number"
                     required
                     value={formData.stockQty ?? 0}
@@ -700,7 +726,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
 
                 <div>
                   <label className="font-bold text-slate-700 dark:text-slate-300">Reorder Threshold *</label>
-                  <input
+                  <input aria-label="Reorder Threshold *"
                     type="number"
                     required
                     value={formData.reorderLevel ?? 10}
@@ -711,10 +737,11 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
 
                 <div>
                   <label className="font-bold text-slate-700 dark:text-slate-300">Expiry Date (FEFO) *</label>
-                  <input
+                  <input aria-label="Expiry Date (FEFO) *"
                     type="date"
                     required
                     value={formData.expiryDate || ''}
+                    disabled={!!editingDrug}
                     onChange={(e) => setFormData({ ...formData, expiryDate: e.target.value })}
                     className="w-full mt-1 p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                   />
@@ -722,9 +749,10 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
 
                 <div>
                   <label className="font-bold text-slate-700 dark:text-slate-300">Shelf / Rack Location</label>
-                  <input
+                  <input aria-label="Shelf / Rack Location"
                     type="text"
                     value={formData.shelfLocation || ''}
+                    disabled={!!editingDrug}
                     onChange={(e) => setFormData({ ...formData, shelfLocation: e.target.value })}
                     placeholder="e.g. Rack B-04"
                     className="w-full mt-1 p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
@@ -733,8 +761,9 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
 
                 <div>
                   <label className="font-bold text-slate-700 dark:text-slate-300">Manufacturer</label>
-                  <input
+                  <input aria-label="Manufacturer"
                     type="text"
+                    required
                     value={formData.manufacturer || ''}
                     onChange={(e) => setFormData({ ...formData, manufacturer: e.target.value })}
                     className="w-full mt-1 p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
@@ -743,7 +772,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
 
                 <div>
                   <label className="font-bold text-slate-700 dark:text-slate-300">Barcode / UPC</label>
-                  <input
+                  <input aria-label="Barcode / UPC"
                     type="text"
                     value={formData.barcode || ''}
                     onChange={(e) => setFormData({ ...formData, barcode: e.target.value })}
@@ -753,6 +782,8 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
               </div>
 
               <div className="pt-2">
+                <label className="block font-bold">Dispensing unit *</label>
+                <input aria-label="Unit of measure" required value={formData.unit||''} onChange={e=>setFormData({...formData,unit:e.target.value})} placeholder="e.g. tablet, bottle, pack of 30" className="w-full min-h-12 p-3 border rounded mb-4"/>
                 <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-700 dark:text-slate-300">
                   <input
                     type="checkbox"
@@ -774,26 +805,26 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-6 py-2.5 bg-[#0284C7] hover:bg-sky-600 text-white font-bold rounded-xl shadow-md"
+                  className="px-6 py-2.5 bg-[#075985] hover:bg-sky-600 text-white font-bold rounded-xl shadow-md"
                 >
                   {editingDrug ? 'Update Record' : 'Save Medication'}
                 </button>
               </div>
             </form>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {/* ─── Modal 2: Quick Stock Adjustment ───────────────────────────────── */}
       {showAdjustModal && adjustingDrug && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <Dialog busy={savePending} title="Physical stock adjustment" onClose={()=>setShowAdjustModal(false)}>{savePending&&<p role="status" className="zr-loading">Saving. Wait for confirmation.</p>}{saveError&&<p role="alert" className="zr-feedback zr-feedback--error">{saveError} Your entered values remain available for review and retry.</p>}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl w-full max-w-md p-6 space-y-4 animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
               <h3 className="font-bold text-base flex items-center gap-2 text-slate-900 dark:text-slate-100">
                 <RefreshCw className="w-5 h-5 text-sky-500" />
                 Physical Stock Adjustment
               </h3>
-              <button
+              <button aria-label="Close dialog"
                 onClick={() => setShowAdjustModal(false)}
                 className="text-slate-400 hover:text-slate-600"
               >
@@ -811,7 +842,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
             <form onSubmit={handleAdjustSubmit} className="space-y-4 text-xs">
               <div>
                 <label className="font-bold text-slate-700 dark:text-slate-300">Verified Physical Count *</label>
-                <input
+                <input aria-label="Verified Physical Count *"
                   type="number"
                   required
                   min={0}
@@ -823,7 +854,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
 
               <div>
                 <label className="font-bold text-slate-700 dark:text-slate-300">Adjustment Reason</label>
-                <select
+                <select aria-label="Adjustment Reason"
                   value={adjustReason}
                   onChange={(e) => setAdjustReason(e.target.value)}
                   className="w-full mt-1 p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
@@ -845,26 +876,26 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-md"
+                  className="px-5 py-2 bg-emerald-700 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-md"
                 >
                   Confirm Adjustment
                 </button>
               </div>
             </form>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {/* ─── Modal 3: Bulk CSV Import ──────────────────────────────────────── */}
       {showImportModal && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <Dialog busy={savePending} title="Import medicine records" onClose={()=>setShowImportModal(false)}>{savePending&&<p role="status" className="zr-loading">Saving. Wait for confirmation.</p>}{saveError&&<p role="alert" className="zr-feedback zr-feedback--error">{saveError} Your entered values remain available for review and retry.</p>}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
             <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-slate-50 text-slate-900">
               <h3 className="font-bold text-base flex items-center gap-2">
                 <FileSpreadsheet className="w-5 h-5 text-emerald-600" />
                 Bulk Import Drugs via CSV
               </h3>
-              <button
+              <button aria-label="Close dialog"
                 onClick={() => {
                   setShowImportModal(false);
                   setImportParsedDrugs([]);
@@ -963,7 +994,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
                   onClick={handleConfirmImport}
                   className={`px-6 py-2 rounded-xl font-bold text-white shadow-md ${
                     importParsedDrugs.length > 0
-                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      ? 'bg-emerald-700 hover:bg-emerald-700'
                       : 'bg-slate-300 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
                   }`}
                 >
@@ -972,7 +1003,7 @@ export const StockInventory: React.FC<StockInventoryProps> = ({
               </div>
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
     </div>
   );

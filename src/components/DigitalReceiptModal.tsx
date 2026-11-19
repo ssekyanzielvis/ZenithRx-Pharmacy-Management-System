@@ -83,10 +83,10 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
             </div>
             <div>
               <h3 className="text-xs font-black text-slate-900 dark:text-slate-100 uppercase tracking-wide flex items-center gap-1.5">
-                Official Electronic Receipt &amp; Tax Invoice
+                Sales Receipt
               </h3>
               <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 font-bold">
-                {receipt.receiptNumber} • {receipt.fiscalEfrisNumber}
+                {receipt.receiptNumber} • {receipt.fiscalEfrisNumber || 'Not issued'}
               </span>
             </div>
           </div>
@@ -112,7 +112,7 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
                     : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
-                A4 Tax Invoice
+                A4 Sales Receipt
               </button>
             </div>
 
@@ -135,7 +135,7 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
         {whatsAppSentNotice && (
           <div className="bg-emerald-700 text-white px-4 py-2 text-xs font-bold text-center flex items-center justify-center gap-2 animate-fade-in">
             <CheckCircle2 className="w-4 h-4" />
-            WhatsApp Tax Invoice launched in new window!
+            WhatsApp sales receipt launched in new window!
           </div>
         )}
 
@@ -268,7 +268,7 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
                   <QrCode className="w-20 h-20 text-slate-900" />
                 </div>
                 <div className="text-[8px] text-slate-500 tracking-wider">
-                  SCAN TO VERIFY EFRIS FISCAL RECEIPT
+                  FISCAL VERIFICATION NOT AVAILABLE
                 </div>
                 <div className="text-[9px] text-slate-600 font-sans italic">
                   Thank you for visiting {receipt.pharmacyName}!
@@ -302,7 +302,7 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
 
                 <div className="text-right space-y-1">
                   <span className="text-[10px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full inline-block">
-                    Official Tax Invoice
+                    Sales Receipt
                   </span>
                   <div className="text-sm font-black font-mono text-slate-900 mt-1">
                     #{receipt.receiptNumber}
@@ -380,7 +380,7 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
                     <span className="font-bold text-slate-800 flex items-center gap-1">
                       <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" /> Cryptographic Verification
                     </span>
-                    <p>Scan to verify authenticity on URA EFRIS portal.</p>
+                    <p>Fiscal verification has not been issued.</p>
                     <p className="font-mono text-[9px]">Auth Hash: {receipt.verificationHash.slice(0, 16)}...</p>
                   </div>
                 </div>

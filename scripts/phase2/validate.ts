@@ -1,0 +1,51 @@
+import {measureQueries} from '../phase8/query-performance';
+import {startStaging,bootstrapSupabaseContracts,replayMigrations} from './staging';
+import {testTransactions} from './transactions.test';
+import {Client} from 'pg';
+import {auditSchema} from './schema-audit';
+import {testStockWorkflows} from './stock-workflows.test';
+import {testClinicalWorkflows} from './clinical-workflows.test';
+import {testFinancialWorkflows} from './financial-workflows.test';
+import {testPatientWorkflows} from './patient-workflows.test';
+const staging=await startStaging();
+console.log('Isolated staging directory: '+staging.dir);
+try {
+  await bootstrapSupabaseContracts(staging.client);
+  await replayMigrations(staging.client,staging.dir);
+  console.log('Migration replay passed');
+  await auditSchema(staging.client,staging.dir);
+  const result=await testTransactions(staging.client,staging.config,staging.dir);
+  await measureQueries(staging.client,result.tenant);
+  await testStockWorkflows(staging.client,staging.config);
+  await testClinicalWorkflows(staging.client,staging.config);
+  await testFinancialWorkflows(staging.client,staging.config);
+  const patient=await testPatientWorkflows(staging.client,staging.config);
+  await staging.client.end();
+  await staging.cluster.stop();
+  await staging.cluster.start();
+  const restarted=new Client(staging.config);await restarted.connect();
+  try {
+    const account=await restarted.query('SELECT session_version FROM patient_accounts WHERE subject=$1',[patient.subject]);
+    if(account.rows[0]?.session_version!==3)throw new Error('Patient identity did not survive restart');
+    const patientOrder=await restarted.query('SELECT payment_status FROM patient_orders WHERE id=$1',[patient.orderId]);
+    if(patientOrder.rows[0]?.payment_status!=='Refunded')throw new Error('Patient order did not survive restart');
+    const inbox=await restarted.query('SELECT read_at FROM patient_inbox WHERE id=$1',[patient.notificationId]);
+    if(!inbox.rows[0]?.read_at)throw new Error('Inbox read state did not survive restart');
+    console.log('PASS patient identity, order and notification read state persist after restart');
+    const persisted=await restarted.query('SELECT stock_qty FROM drugs WHERE id=$1',[result.drugId]);
+    if(persisted.rows[0]?.stock_qty!==result.expectedStock) throw new Error('Stock did not survive restart');
+    const operation=await restarted.query('SELECT * FROM pharmacy_operations WHERE tenant_id=$1 AND request_id=$2',[result.tenant,result.requestId]);
+    if(!operation.rows[0]?.result?.committed) throw new Error('Receipt did not survive restart');
+    const op=operation.rows[0];
+    await restarted.query('BEGIN');
+    await restarted.query("SELECT set_config('request.jwt.claims',$1,true)",[JSON.stringify({sub:op.actor_id,role:'authenticated'})]);
+    await restarted.query('SET LOCAL ROLE authenticated');
+    const retry=await restarted.query('SELECT zenithrx_commit_operation($1,$2,$3,$4) AS result',[op.tenant_id,op.request_id,op.kind,op.request]);
+    if(JSON.stringify(retry.rows[0].result)!==JSON.stringify(op.result))throw new Error('Restart retry returned a different commit');
+    await restarted.query('COMMIT');
+    const stockAfterRetry=await restarted.query('SELECT stock_qty FROM drugs WHERE id=$1',[result.drugId]);
+    if(stockAfterRetry.rows[0].stock_qty!==result.expectedStock)throw new Error('Retry after restart changed stock');
+    console.log('PASS stock and receipt persist after PostgreSQL restart');
+    console.log('PASS retry after PostgreSQL restart returns original commit without another deduction');
+  } finally {await restarted.end();}
+} finally {await staging.stop();}

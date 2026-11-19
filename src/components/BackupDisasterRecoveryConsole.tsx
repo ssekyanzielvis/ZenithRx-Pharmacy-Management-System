@@ -63,6 +63,7 @@ export const BackupDisasterRecoveryConsole: React.FC = () => {
     loadAllData();
   }, []);
 
+  const [loadError,setLoadError]=useState('');
   const loadAllData = async () => {
     setLoading(true);
     try {
@@ -80,7 +81,7 @@ export const BackupDisasterRecoveryConsole: React.FC = () => {
       setNodes(nds);
       setRunbooks(rbs);
     } catch (err) {
-      console.error('Error loading DR telemetry:', err);
+      setLoadError((err as Error).message);
     } finally {
       setLoading(false);
     }
@@ -138,6 +139,9 @@ export const BackupDisasterRecoveryConsole: React.FC = () => {
     setCopiedHash(text);
     setTimeout(() => setCopiedHash(null), 3000);
   };
+
+  if(loading)return <section role="status" aria-live="polite">Checking backup service availability?</section>;
+  if(loadError)return <section role="alert" className="zr-feedback zr-feedback--error"><h1>Backup and recovery unavailable</h1><p>{loadError}</p><p>Historical console records are not recovery evidence.</p></section>;
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-16">

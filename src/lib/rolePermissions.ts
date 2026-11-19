@@ -189,7 +189,6 @@ export const getDefaultRightsForRole = (role: UserRoleRank | 'Super Admin'): Use
         canManageStaffAccounts: false,
       };
     case 'Intern Pharmacist':
-    default:
       return {
         canAccessPOS: true,
         canManageInventory: false,
@@ -200,6 +199,7 @@ export const getDefaultRightsForRole = (role: UserRoleRank | 'Super Admin'): Use
         canUseAiAssistant: true,
         canManageStaffAccounts: false,
       };
+    default: return {canAccessPOS:false,canManageInventory:false,canProcessPrescriptions:false,canApproveReorders:false,canViewReports:false,canSubmitInsurance:false,canUseAiAssistant:false,canManageStaffAccounts:false};
   }
 };
 

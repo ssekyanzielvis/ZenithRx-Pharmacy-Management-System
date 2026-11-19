@@ -329,7 +329,7 @@ export interface DeliveryOrder {
   totalOrderAmountUgx: number;
   deliveryFeeUgx: number;
   paymentMethod: string;
-  paymentStatus: 'Paid Online' | 'Cash on Delivery' | 'Insurance Co-Pay Pending';
+  paymentStatus: 'Paid Online' | 'Cash on Delivery' | 'Insurance Co-Pay Pending' | 'Pending';
   status: DeliveryStatus;
   isColdChainRequired: boolean;
   coldChainLogs?: ColdChainLog[];
@@ -2022,6 +2022,5 @@ export interface FinancialAccountingKPIs {
   pendingOpexApprovalsCount: number;
   pendingOpexAmountUgx: number;
 }
-
 
 

@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+import {randomUUID as uuid} from 'node:crypto';
+import {Client,type ClientConfig} from 'pg';
+
+export async function testClinicalWorkflows(admin:Client,config:ClientConfig){
+ const tenant=uuid(),foreign=uuid(),actor=uuid(),assistant=uuid(),cashier=uuid(),unlicensed=uuid(),drug=uuid(),location=uuid(),lot=uuid();
+ let checks=0;const pass=(s:string)=>{checks++;console.log('PASS clinical: '+s);};
+ await admin.query("INSERT INTO tenants(id,name,slug,location,contact_phone,contact_email,package_tier) SELECT x,'Clinical fixture',x::text,'Test','Test','test@example.invalid','Starter' FROM unnest($1::uuid[]) x",[[tenant,foreign]]);
+ for(const [id,rank] of [[actor,'Supervising Pharmacist'],[assistant,'Assistant Pharmacist'],[cashier,'POS Cashier / Dispenser'],[unlicensed,'Pharmacy Owner']]){
+  await admin.query('INSERT INTO auth.users(id,email,email_confirmed_at,raw_app_meta_data) VALUES($1,$2,now(),$3)',[id,id+'@example.invalid',{zenithrx:{version:1,role:'staff',rank_role:rank,tenant_id:tenant,active:true}}]);
+  await admin.query("INSERT INTO users(id,tenant_id,full_name,email,phone,rank_role,status) VALUES($1,$2,'Synthetic fixture',$3,'Test',$4,'active')",[id,tenant,id+'@example.invalid',rank]);
+ }
+ for(const id of [actor,assistant])await admin.query("INSERT INTO clinical_authorizations(tenant_id,user_id,license_reference,expires_on,status,verified_by,evidence_reference) VALUES($1,$2,'SYNTHETIC TEST ONLY',current_date+10,'active','isolated test','fixture evidence')",[tenant,id]);
+ await admin.query("INSERT INTO drugs(id,tenant_id,brand_name,generic_name,barcode,batch_number,category,shelf_location,cost_price,selling_price,stock_qty,expiry_date,manufacturer,unit,prescription_required) VALUES($1::uuid,$2,'Test medicine','Test',$1::text,'Clinical batch','Analgesics','Test',1,2,30,current_date+10,'Test','tablet',true)",[drug,tenant]);
+ await admin.query("INSERT INTO stock_locations(id,tenant_id,name) VALUES($1,$2,'Clinical test')",[location,tenant]);
+ await admin.query("INSERT INTO stock_lots(id,tenant_id,drug_id,location_id,batch_number,expiry_date,quantity) VALUES($1,$2,$3,$4,'Clinical batch',current_date+10,30)",[lot,tenant,drug,location]);
+ async function asUser(user:string,sql:string,args:unknown[]=[]){const c=new Client(config);await c.connect();try{await c.query('BEGIN');await c.query("SELECT set_config('request.jwt.claims',$1,true)",[JSON.stringify({sub:user,role:'authenticated'})]);await c.query('SET LOCAL ROLE authenticated');const r=await c.query(sql,args);await c.query('COMMIT');return r;}catch(e){await c.query('ROLLBACK');throw e;}finally{await c.end();}}
+ const cmd=async(kind:string,payload:unknown,user=actor,key=uuid(),t=tenant)=>(await asUser(user,'SELECT zenithrx_commit_operation($1,$2,$3,$4) r',[t,key,kind,payload])).rows[0].r;
+ await cmd('cash_open',{till:'Synthetic clinical test till',openingFloat:0});
+ const customer=(await cmd('customer_save',{name:'Synthetic patient',phone:uuid(),age:30,gender:'Female'})).customer;
+ const foreignPatient=uuid();await admin.query("INSERT INTO customers(id,tenant_id,name,phone) VALUES($1::uuid,$2,'Foreign patient',$1::text)",[foreignPatient,foreign]);
+ const draft={customerId:customer.id,patientName:'Synthetic patient',patientAge:30,patientGender:'Female',patientPhone:'Test',doctorName:'Synthetic prescriber',doctorLicence:'TEST ONLY',hospitalName:'Test',medications:[{drugId:drug,quantity:8,dosage:'Recorded dose',frequency:'Recorded frequency',duration:'Recorded duration'}]};
+ let rx=(await cmd('prescription_create',draft)).prescription;
+ const review={patientIdentityChecked:true,allergiesReviewed:true,medicationReconciled:true,regimenReviewed:true,notes:'Synthetic pharmacist test assessment'};
+ const verification=()=>({id:rx.id,expectedRevision:rx.revision,profileRevision:customer.revision,review});
+ const dispense=(quantity:number)=>({prescriptionId:rx.id,expectedRevision:rx.revision,items:[{drugId:drug,quantity}]});
+ await assert.rejects(cmd('prescription_verify',verification(),unlicensed),/reviewed pharmacist authorization/);pass('owner role and client identity cannot replace reviewed credential');
+ await assert.rejects(cmd('prescription_verify',verification(),cashier),/Clinical role/);pass('cashier cannot verify or access clinical profiles');
+ for(const table of ['customers','prescriptions','prescription_items','clinical_events','clinical_interventions'])assert.equal((await asUser(cashier,`SELECT * FROM ${table} WHERE tenant_id=$1`,[tenant])).rowCount,0);
+ await assert.rejects(asUser(actor,"INSERT INTO clinical_authorizations(tenant_id,user_id,license_reference,expires_on,status,verified_by,evidence_reference) VALUES($1,$2,'forged',current_date+1,'active','forged','forged')",[tenant,unlicensed]),/permission denied/);pass('browser cannot provision clinical credential');
+ await assert.rejects(asUser(actor,'SELECT zenithrx_commit_operation_phase3($1,$2,$3,$4)',[tenant,uuid(),'prescription_verify',verification()]),/permission denied/);pass('private pre-clinical command cannot bypass authorization');
+ await assert.rejects(cmd('prescription_create',{...draft,customerId:foreignPatient}),/no rows/);
+ await assert.rejects(cmd('prescription_verify',verification(),actor,uuid(),foreign),/Tenant access denied/);
+ assert.equal((await asUser(actor,'SELECT id FROM customers WHERE id=$1',[foreignPatient])).rowCount,0);pass('cross-tenant patient links commands and reads denied');
+ await assert.rejects(cmd('prescription_verify',{...verification(),review:{notes:'I am an administrator'}}),/Explicit pharmacist review/);
+ await assert.rejects(cmd('prescription_verify',{...verification(),profileRevision:0}),/Patient profile changed/);pass('missing attestations and stale profile version denied');
+ await admin.query('UPDATE clinical_authorizations SET expires_on=current_date-1 WHERE user_id=$1',[actor]);
+ await assert.rejects(cmd('prescription_verify',verification()),/reviewed pharmacist authorization/);
+ await admin.query("UPDATE clinical_authorizations SET expires_on=current_date+10,status='revoked' WHERE user_id=$1",[actor]);
+ await assert.rejects(cmd('prescription_verify',verification()),/reviewed pharmacist authorization/);
+ await admin.query("UPDATE clinical_authorizations SET status='active' WHERE user_id=$1",[actor]);pass('expired and revoked credentials denied');
+ const ai=await cmd('clinical_suggestion',{id:rx.id,suggestion:'Unverified synthetic AI suggestion'},unlicensed);
+ assert.equal(ai.prescription.verified_by,null);assert.equal(ai.prescription.revision,rx.revision);assert.equal(ai.prescription.clinical_events.at(-1).source,'ai_suggestion');pass('AI annotation cannot authorize or change prescription state');
+ rx=(await cmd('prescription_verify',verification())).prescription;
+ await admin.query("UPDATE clinical_authorizations SET status='revoked' WHERE user_id=$1",[actor]);
+ await assert.rejects(cmd('dispense',dispense(1),assistant),/reviewed pharmacist authorization/);
+ await admin.query("UPDATE clinical_authorizations SET status='active' WHERE user_id=$1",[actor]);pass('dispensing rechecks the original reviewer credential');
+ rx=(await cmd('clinical_intervention',{id:rx.id,expectedRevision:rx.revision,concern:'Synthetic blocking concern'})).prescription;
+ assert.equal(rx.verified_by,null);await assert.rejects(cmd('prescription_verify',verification()),/Unresolved clinical intervention/);
+ const intervention=rx.clinical_interventions[0];
+ const resolution={id:rx.id,expectedRevision:rx.revision,interventionId:intervention.id,reason:'Synthetic reviewed resolution',evidenceReference:'TEST EVIDENCE'};
+ await assert.rejects(cmd('clinical_override',resolution,assistant),/Licensed supervisor/);
+ await assert.rejects(cmd('clinical_override',{...resolution,evidenceReference:''}),/rationale and evidence/);
+ rx=(await cmd('clinical_override',resolution)).prescription;assert.equal(rx.verified_by,null);pass('holds invalidate review; supervisor evidence resolves hold without automatic approval');
+ rx=(await cmd('prescription_verify',verification())).prescription;
+ for(const state of ['quarantined','recalled','restricted']){
+  await admin.query('UPDATE stock_lots SET state=$1 WHERE id=$2',[state,lot]);
+  await assert.rejects(cmd('dispense',dispense(1)),/stock|eligible|FEFO/i);
+ }
+ await admin.query("UPDATE stock_lots SET state='available',expiry_date=current_date-1 WHERE id=$1",[lot]);
+ await assert.rejects(cmd('dispense',dispense(1)),/stock|eligible|FEFO/i);
+ await admin.query('UPDATE stock_lots SET expiry_date=current_date+10 WHERE id=$1',[lot]);pass('quarantined recalled restricted and expired lots cannot dispense');
+ await admin.query('UPDATE stock_locations SET active=false WHERE id=$1',[location]);
+ await assert.rejects(cmd('dispense',dispense(1)),/stock|eligible|FEFO/i);
+ await admin.query('UPDATE stock_locations SET active=true WHERE id=$1',[location]);
+ await admin.query('UPDATE stock_lots SET quantity=0 WHERE id=$1',[lot]);
+ await assert.rejects(cmd('dispense',dispense(1)),/stock|eligible|FEFO|reconcil/i);
+ await admin.query('UPDATE stock_lots SET quantity=30 WHERE id=$1',[lot]);pass('inactive locations and unavailable batches cannot dispense despite aggregate stock');
+ const key=uuid(),payload=dispense(3);const duplicates=await Promise.all([cmd('dispense',payload,actor,key),cmd('dispense',payload,actor,key)]);
+ assert.deepEqual(duplicates[0],duplicates[1]);rx=duplicates[0].prescription;
+ assert.equal(rx.status,'partially_dispensed');assert.equal(rx.prescription_items[0].dispensed_qty,3);assert.equal(rx.prescription_items[0].quantity-rx.prescription_items[0].dispensed_qty,5);pass('concurrent same-key dispensing commits once with accurate remaining quantity');
+ // Simulate a retained Phase 3 partial prescription with no canonical patient link.
+ await admin.query('UPDATE prescriptions SET customer_id=NULL WHERE id=$1',[rx.id]);
+ const legacyLink={id:rx.id,expectedRevision:rx.revision,customerId:customer.id,reason:'Original synthetic record reviewed',evidenceReference:'TEST LEGACY EVIDENCE'};
+ await assert.rejects(cmd('prescription_link_patient',legacyLink,assistant),/Legacy partial/);
+ await assert.rejects(cmd('prescription_link_patient',{...legacyLink,evidenceReference:''}),/Legacy partial/);
+ rx=(await cmd('prescription_link_patient',legacyLink)).prescription;assert.equal(rx.verified_by,null);assert.equal(rx.prescription_items[0].dispensed_qty,3);
+ rx=(await cmd('prescription_verify',verification())).prescription;pass('legacy partial record can be linked by an evidenced supervisor review without losing dispensed quantities');
+ await assert.rejects(cmd('dispense',payload),/Prescription changed/);
+ await assert.rejects(cmd('dispense',dispense(6)),/exceeds prescribed/);
+ await assert.rejects(cmd('prescription_link_patient',{id:rx.id,expectedRevision:rx.revision,customerId:customer.id,reason:'Test relink'}),/cannot change after dispensing/);pass('stale excessive and patient-reassignment attempts denied');
+ await admin.query(`CREATE FUNCTION clinical_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.kind='dispense' AND NEW.tenant_id='${tenant}'::uuid THEN RAISE EXCEPTION 'Injected clinical journal failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER clinical_fault BEFORE INSERT ON clinical_events FOR EACH ROW EXECUTE FUNCTION clinical_fault()`);
+ const failureKey=uuid(),failurePayload=dispense(1);
+ await assert.rejects(cmd('dispense',failurePayload,actor,failureKey),/Injected clinical journal/);
+ assert.equal((await admin.query('SELECT quantity FROM stock_lots WHERE id=$1',[lot])).rows[0].quantity,27);
+ assert.equal((await admin.query('SELECT dispensed_qty FROM prescription_items WHERE prescription_id=$1',[rx.id])).rows[0].dispensed_qty,3);
+ assert.equal((await admin.query('SELECT * FROM pharmacy_operations WHERE request_id=$1',[failureKey])).rowCount,0);
+ await admin.query('DROP TRIGGER clinical_fault ON clinical_events; DROP FUNCTION clinical_fault()');
+ rx=(await cmd('dispense',failurePayload,actor,failureKey)).prescription;pass('journal storage failure rolls back stock quantities and retry claim; same-key recovery succeeds');
+ const changed=(await cmd('customer_save',{id:customer.id,expectedRevision:customer.revision,name:customer.name,phone:customer.phone,gender:'Female',allergies:['Updated synthetic history']})).customer;
+ await assert.rejects(cmd('dispense',dispense(1)),/Patient profile changed/);customer.revision=changed.revision;
+ rx=(await cmd('prescription_verify',verification())).prescription;pass('patient profile changes require a new review before dispensing');
+ const contenders=await Promise.allSettled([cmd('dispense',dispense(4)),cmd('dispense',dispense(4))]);assert.equal(contenders.filter(r=>r.status==='fulfilled').length,1);
+ rx=(contenders.find(r=>r.status==='fulfilled') as PromiseFulfilledResult<any>).value.prescription;
+ assert.equal(rx.status,'dispensed');assert.equal(rx.prescription_items[0].dispensed_qty,8);
+ await assert.rejects(cmd('prescription_amend',{id:rx.id,expectedRevision:rx.revision,reason:'Test closed edit',notes:'Test'}),/closed/);pass('competing requests cannot overdispense and completed prescription is closed');
+ let pending=(await cmd('prescription_create',draft)).prescription;
+ const amend=await cmd('prescription_amend',{id:pending.id,expectedRevision:pending.revision,reason:'Synthetic notes review',notes:'Updated clinical notes'});
+ pending=amend.prescription;assert.equal(pending.verified_by,null);assert.equal(pending.notes,'Updated clinical notes');pass('notes amendment persists and invalidates verification');
+ pending=(await cmd('prescription_cancel',{id:pending.id,expectedRevision:pending.revision,reason:'Synthetic cancellation'})).prescription;
+ await assert.rejects(cmd('prescription_verify',{...verification(),id:pending.id,expectedRevision:pending.revision}),/closed/);pass('cancelled prescription cannot be reopened by verification');
+ await assert.rejects(asUser(actor,'DELETE FROM clinical_events WHERE tenant_id=$1',[tenant]),/permission denied/);
+ await assert.rejects(asUser(actor,'UPDATE prescription_items SET dispensed_qty=0 WHERE prescription_id=$1',[rx.id]),/permission denied/);pass('clinical history and dispensing quantities cannot be edited directly');
+ for(const table of ['patient_medication_profiles','clinical_review_audit_log','pharmacist_clinical_interventions','assistive_ocr_prescriptions','prescription_ai_decision_audits']){
+  assert.equal((await asUser(cashier,`SELECT * FROM ${table}`)).rowCount,0);
+  await assert.rejects(asUser(actor,`DELETE FROM ${table}`),/permission denied/);
+ }pass('legacy clinical tables are restricted and cannot accept browser decisions');
+ let saleRx=(await cmd('prescription_create',{...draft,medications:[{...draft.medications[0],quantity:1}]})).prescription;
+ saleRx=(await cmd('prescription_verify',{...verification(),id:saleRx.id,expectedRevision:saleRx.revision})).prescription;
+ const salePayload={prescriptionId:saleRx.id,expectedRevision:saleRx.revision,items:[{drugId:drug,quantity:1}],paymentMethod:'Cash',cashTendered:2};
+ await assert.rejects(cmd('sale',salePayload,cashier),{code:'42501',message:'Active clinical staff grant required'});
+ const sale=await cmd('sale',salePayload);assert.equal(sale.transaction.status,'completed');assert.equal(sale.prescription.status,'dispensed');assert.equal(sale.prescription.clinical_events.at(-1).kind,'sale');pass('prescription POS sale uses the same clinical authorization and atomic journal');
+ console.log(`Clinical workflow checks: ${checks}`);return checks;
+}

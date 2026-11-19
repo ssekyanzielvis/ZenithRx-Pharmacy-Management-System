@@ -5,14 +5,15 @@
  * customer loyalty point accrual, and 1-click WhatsApp refill dispatch.
  */
 
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useEffect } from 'react';
 import { CustomerProfile } from '../types';
 
 export interface UseCustomerProfilesProps {
   initialCustomers: CustomerProfile[];
   pharmacyName?: string;
   pharmacyPhone?: string;
-  onAddCustomer?: (customer: CustomerProfile) => void;
+  onAddCustomer?: (customer: CustomerProfile) => Promise<void>;
+  onUpdateCustomer?: (customer: CustomerProfile) => Promise<CustomerProfile>;
 }
 
 export function useCustomerProfiles({
@@ -20,11 +21,14 @@ export function useCustomerProfiles({
   pharmacyName = 'ZenithRx Pharmacy',
   pharmacyPhone = '+256 774 607782',
   onAddCustomer,
+  onUpdateCustomer,
 }: UseCustomerProfilesProps) {
   const [customers, setCustomers] = useState<CustomerProfile[]>(initialCustomers);
+  useEffect(()=>{setCustomers(initialCustomers);},[initialCustomers]);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
     initialCustomers[0]?.id || ''
   );
+  const [writeError,setWriteError]=useState('');
   const [searchTerm, setSearchTerm] = useState('');
   const [activeFilter, setActiveFilter] = useState<'all' | 'refillsDue' | 'chronic' | 'loyalty'>('all');
   const [showAddModal, setShowAddModal] = useState(false);
@@ -96,7 +100,7 @@ export function useCustomerProfiles({
       
       let countdownNotice = '🔔 Your routine medication supply is reaching its estimated depletion date.';
       if (nextRefillDate) {
-        const today = new Date('2026-09-25');
+        const today = new Date();
         const target = new Date(nextRefillDate);
         const diffDays = Math.ceil((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
         
@@ -117,7 +121,6 @@ export function useCustomerProfiles({
         `${countdownNotice}\n\n` +
         (posology ? `📋 *Prescribed Posology:* ${posology}\n` : '') +
         (quantity ? `📦 *Original Pack Dispensed:* ${quantity} units\n` : '') +
-        `✅ Your refill has been verified in-stock by our supervising pharmacist.\n\n` +
         `⭐ *Loyalty Balance:* You have *${customer.loyaltyPoints || 0} ZenithPoints* available for instant discounts!\n\n` +
         `Reply *REFILL* to reserve for fast-track pharmacy pickup or confirm doorstep courier delivery.\n\n` +
         `📞 Call/WhatsApp us directly at ${pharmacyPhone} for any pharmacist counseling.`;
@@ -133,20 +136,6 @@ export function useCustomerProfiles({
       const link = generateWhatsAppLink(customer, drugName, nextRefillDate);
       window.open(link, '_blank');
 
-      const nowStr = new Date().toISOString().split('T')[0];
-
-      setCustomers((prev) =>
-        prev.map((c) => {
-          if (c.id === customer.id) {
-            return {
-              ...c,
-              lastRefillReminderSent: nowStr,
-            };
-          }
-          return c;
-        })
-      );
-
       setLastDispatchedInfo({
         customerName: customer.name,
         phone: customer.phone,
@@ -159,88 +148,32 @@ export function useCustomerProfiles({
   );
 
   // ─── Mark Medication as Refilled ──────────────────────────────────────────
-  const handleMarkMedicationRefilled = useCallback(
-    (customerId: string, drugName: string) => {
-      const nextDate = new Date();
-      nextDate.setDate(nextDate.getDate() + 30);
-      const nextDateStr = nextDate.toISOString().split('T')[0];
-
-      setCustomers((prev) =>
-        prev.map((c) => {
-          if (c.id === customerId && c.chronicMedications) {
-            const updatedMeds = c.chronicMedications.map((m) => {
-              if (m.drugName === drugName) {
-                return {
-                  ...m,
-                  status: 'Refilled' as const,
-                  nextRefillDate: nextDateStr,
-                };
-              }
-              return m;
-            });
-            return {
-              ...c,
-              loyaltyPoints: (c.loyaltyPoints || 0) + 50,
-              totalPurchasesCount: c.totalPurchasesCount + 1,
-              lastVisit: new Date().toISOString().split('T')[0],
-              chronicMedications: updatedMeds,
-            };
-          }
-          return c;
-        })
-      );
-    },
-    []
-  );
+  const handleMarkMedicationRefilled=useCallback((_customerId:string,_drugName:string)=>{
+    setWriteError('Complete a refill through verified prescription dispensing. This action cannot confirm stock movement or award purchase points.');
+  },[]);
 
   // ─── Add New Chronic Medication to Patient ─────────────────────────────────
-  const handleAddChronicMedication = useCallback(
-    (customerId: string, medication: { drugName: string; dosage: string; frequency: string; daysSupply: number }) => {
-      const nextDate = new Date();
-      nextDate.setDate(nextDate.getDate() + medication.daysSupply);
-      const nextDateStr = nextDate.toISOString().split('T')[0];
-
-      setCustomers((prev) =>
-        prev.map((c) => {
-          if (c.id === customerId) {
-            const currentMeds = c.chronicMedications || [];
-            return {
-              ...c,
-              chronicMedications: [
-                ...currentMeds,
-                {
-                  drugName: medication.drugName,
-                  dosage: medication.dosage,
-                  frequency: medication.frequency,
-                  daysSupply: medication.daysSupply,
-                  nextRefillDate: nextDateStr,
-                  status: 'Upcoming' as const,
-                },
-              ],
-            };
-          }
-          return c;
-        })
-      );
-      setShowAddMedModal(false);
-    },
-    []
-  );
+  const handleAddChronicMedication=useCallback(async(customerId:string,medication:{drugName:string;dosage:string;frequency:string;daysSupply:number})=>{
+    const customer=customers.find(c=>c.id===customerId);if(!customer)throw new Error('Patient is not loaded.');
+    if(!Number.isInteger(medication.daysSupply)||medication.daysSupply<=0)throw new Error('Positive days supply required.');
+    const nextDate=new Date();nextDate.setDate(nextDate.getDate()+medication.daysSupply);
+    if(!onUpdateCustomer)throw new Error('Patient persistence is unavailable.');
+    const saved=await onUpdateCustomer({...customer,chronicMedications:[...(customer.chronicMedications||[]),{...medication,nextRefillDate:nextDate.toISOString().split('T')[0],status:'Upcoming'}]});
+    setCustomers(prev=>prev.map(c=>c.id===saved.id?saved:c));setShowAddMedModal(false);
+  },[customers,onUpdateCustomer]);
 
   // ─── Add New Patient Profile ───────────────────────────────────────────────
   const handleCreateCustomer = useCallback(
-    (newCust: CustomerProfile) => {
-      setCustomers((prev) => [newCust, ...prev]);
-      setSelectedCustomerId(newCust.id);
+    async (newCust: CustomerProfile) => {
+      if (!onAddCustomer)throw new Error('Patient persistence is unavailable.');
+      await onAddCustomer(newCust);
       setShowAddModal(false);
-      if (onAddCustomer) {
-        onAddCustomer(newCust);
-      }
     },
     [onAddCustomer]
   );
 
   return {
+    writeError,
     customers,
     selectedCustomer,
     setSelectedCustomerId,

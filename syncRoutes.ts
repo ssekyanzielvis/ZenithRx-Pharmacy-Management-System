@@ -17,7 +17,8 @@
 import type { Express, Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
-import { AuthClaims, claimsFromRequest, normalizePhone } from './authRoutes';
+import { AuthClaims, claimsFromRequest, validateClaims } from './authRoutes';
+import {isReferenceSyncKey} from './src/lib/syncPolicy';
 
 interface SyncEntry {
   value: string;
@@ -27,7 +28,8 @@ interface SyncEntry {
 }
 
 const DATA_DIR = path.join(process.cwd(), '.data');
-const STORE_FILE = path.join(DATA_DIR, 'sync-store.json');
+// Keep the historical store intact for an explicit, reviewed data migration.
+const STORE_FILE = path.join(DATA_DIR, 'reference-sync-store-v3.json');
 const MAX_VALUE_BYTES = 2 * 1024 * 1024;
 const MAX_KEYS = 500;
 
@@ -39,11 +41,10 @@ interface Stream {
 const streams = new Set<Stream>();
 
 /** Keys that must stay on the device: sessions, themes, credentials, bridge internals. */
-const DENY_PATTERNS = [/session/i, /theme/i, /night_shift/i, /token/i, /password/i, /patient_accounts/i, /^zenithrx__/i];
+const DENY_PATTERNS = [/session/i, /theme/i, /night_shift/i, /token/i, /password/i, /patient_accounts/i, /^zenithrx__/i, /collaborator|credential|access_right|role_permission|mfa|security_policy/i];
 
 export function isSharedKey(key: string): boolean {
-  if (!/^zenithrx_[a-zA-Z0-9_\-.:]{1,120}$/.test(key)) return false;
-  return !DENY_PATTERNS.some((p) => p.test(key));
+  return isReferenceSyncKey(key);
 }
 
 // ─── Access policy ───────────────────────────────────────────────────────────
@@ -82,34 +83,37 @@ const ownerFields = (r: any) => ({
 function ownedBy(r: any, c: AuthClaims): boolean {
   const o = ownerFields(r);
   if (o.id !== undefined && String(o.id) === c.sub) return true;
-  return !!o.phone && !!c.phone && normalizePhone(String(o.phone)) === c.phone;
+  return false; // Unverified phone numbers never establish ownership.
 }
 const hasOwner = (r: any) => {
   const o = ownerFields(r);
   return o.id !== undefined || !!o.phone;
 };
 
-function canRead(c: AuthClaims, key: string): boolean {
-  if (c.role !== 'patient') return true;
-  return PATIENT_PERSONAL.has(key) || PATIENT_READ_ONLY.has(key);
+const GLOBAL_KEYS = new Set([...PATIENT_READ_ONLY,...ADMIN_WRITE_ONLY]);
+const tenantOf = (r:any) => r?.tenant_id ?? r?.tenantId;
+const wireKey = (key:string) => key.includes('|') ? key.slice(key.indexOf('|')+1) : key;
+const storageKey = (c:AuthClaims,key:string) => GLOBAL_KEYS.has(key)||PATIENT_PERSONAL.has(key)?key:c.tenantId+'|'+key;
+function canRead(c:AuthClaims,key:string):boolean {
+  const raw=wireKey(key);
+  if(GLOBAL_KEYS.has(raw)) return PATIENT_READ_ONLY.has(raw)||c.role==='quantum_admin';
+  if(PATIENT_PERSONAL.has(raw)) return c.role==='patient'||c.role==='staff';
+  return c.role==='staff' && key.startsWith(c.tenantId+'|') && (canWrite(c,raw) || (/stock|inventory|batch/.test(raw) && ['Assistant Pharmacist','Pharmacy Technician','Intern Pharmacist','POS Cashier / Dispenser'].includes(c.rankRole || '')));
 }
-function canWrite(c: AuthClaims, key: string): boolean {
-  if (c.role === 'quantum_admin') return true;
-  if (ADMIN_WRITE_ONLY.has(key)) return false;
-  if (c.role === 'staff') return true;
-  return PATIENT_PERSONAL.has(key); // patient
+function canWrite(c:AuthClaims,key:string):boolean {
+  if(GLOBAL_KEYS.has(key)) return c.role==='quantum_admin';
+  if(c.role==='patient') return PATIENT_PERSONAL.has(key);
+  if(c.role!=='staff') return false;
+  if(c.rankRole==='Pharmacy Owner'||c.rankRole==='Supervising Pharmacist')return true;
+  if(/prescri|clinical|ocr|refill|med_profile/.test(key))return ['Assistant Pharmacist','Pharmacy Technician'].includes(c.rankRole || '');
+  if(/stock|inventory|batch|supplier|purchase|transfer|recall/.test(key))return c.rankRole==='Store & Inventory Manager';
+  if(/ledger|finance|payment|claim/.test(key))return c.rankRole==='Finance & Claims Officer';
+  return /order|pos_|notification|feedback|queue/.test(key) && ['Assistant Pharmacist','Pharmacy Technician','POS Cashier / Dispenser'].includes(c.rankRole || '');
 }
-
-/** What this caller is allowed to see of a stored value. null = nothing. */
-function viewFor(c: AuthClaims, key: string, value: string): string | null {
-  if (!canRead(c, key)) return null;
-  if (c.role === 'patient' && PATIENT_PERSONAL.has(key)) {
-    try {
-      const arr = JSON.parse(value);
-      return Array.isArray(arr) ? JSON.stringify(arr.filter((r) => ownedBy(r, c))) : null;
-    } catch {
-      return null;
-    }
+function viewFor(c:AuthClaims,key:string,value:string):string|null {
+  if(!canRead(c,key))return null;
+  if(PATIENT_PERSONAL.has(wireKey(key))) {
+    try {const rows=JSON.parse(value);return Array.isArray(rows)?JSON.stringify(rows.filter(r=>c.role==='patient'?ownedBy(r,c):tenantOf(r)===c.tenantId)):null;}catch{return null;}
   }
   return value;
 }
@@ -118,7 +122,7 @@ function loadStore() {
   try {
     if (!fs.existsSync(STORE_FILE)) return;
     const raw = JSON.parse(fs.readFileSync(STORE_FILE, 'utf8')) as Record<string, SyncEntry>;
-    for (const [k, v] of Object.entries(raw)) if (isSharedKey(k)) store.set(k, v);
+    for (const [k, v] of Object.entries(raw)) if (isSharedKey(wireKey(k))) store.set(k, v);
     console.log(`[Sync] Restored ${store.size} shared keys from disk`);
   } catch (err) {
     console.warn('[Sync] Could not restore store:', err);
@@ -179,8 +183,12 @@ function applyPatientWrite(key: string, existingValue: string | undefined, submi
     if (hasOwner(rec) && !ownedBy(rec, c)) continue; // never accept records for someone else
     const stamped = hasOwner(rec) ? rec : { ...rec, patient_id: c.sub };
     const prior = byId.get(String(rec.id));
-    if (!prior) additions.push(stamped);
-    else if (editable && ownedBy(prior, c)) byId.set(String(rec.id), { ...stamped, patient_id: prior.patient_id ?? c.sub });
+    if (!prior) {
+      if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(String(tenantOf(rec) || ''))) return null;
+      if (Object.keys(rec).some(k=>/paid|payment|approved|verified|dispensed|captured|role|permission|price|total|status/i.test(k))) return null;
+      additions.push({...stamped,patient_id:c.sub,status:'Pending'});
+    }
+    else if (editable && ownedBy(prior, c)) byId.set(String(rec.id), { ...prior, read: rec.read === true });
     // else: existing record is staff-controlled / owned by someone else → ignore patient's copy
   }
   const updated = current.map((r) => byId.get(String(r?.id)) ?? r);
@@ -191,15 +199,16 @@ function broadcast(key: string, entry: SyncEntry) {
   for (const s of streams) {
     const view = viewFor(s.claims, key, entry.value);
     if (view === null) continue;
-    s.res.write(`event: change\ndata: ${JSON.stringify({ key, value: view, version: entry.version, origin: entry.origin })}\n\n`);
+    s.res.write(`event: change\ndata: ${JSON.stringify({ key: wireKey(key), value: view, version: entry.version, origin: entry.origin })}\n\n`);
   }
 }
 
 export function registerSyncRoutes(app: Express) {
   loadStore();
 
-  const authed = (req: Request, res: Response): AuthClaims | null => {
-    const claims = claimsFromRequest(req);
+  const authed = async (req: Request, res: Response): Promise<AuthClaims | null> => {
+    let claims: AuthClaims | null;
+    try {claims = await claimsFromRequest(req);} catch {res.status(503).json({error:"Identity verification unavailable"});return null;}
     if (!claims) {
       res.status(401).json({ error: 'Authentication required' });
       return null;
@@ -207,19 +216,19 @@ export function registerSyncRoutes(app: Express) {
     return claims;
   };
 
-  app.get('/api/sync/snapshot', (req, res) => {
-    const c = authed(req, res);
+  app.get('/api/sync/snapshot', async (req, res) => {
+    const c = await authed(req, res);
     if (!c) return;
     const keys: Record<string, { value: string; version: number }> = {};
     for (const [k, v] of store) {
       const view = viewFor(c, k, v.value);
-      if (view !== null) keys[k] = { value: view, version: v.version };
+      if (view !== null) keys[wireKey(k)] = { value: view, version: v.version };
     }
     return res.json({ success: true, role: c.role, keys, serverTime: new Date().toISOString() });
   });
 
-  app.put('/api/sync/key/:key', (req, res) => {
-    const c = authed(req, res);
+  app.put('/api/sync/key/:key', async (req, res) => {
+    const c = await authed(req, res);
     if (!c) return;
     const key = req.params.key;
     if (!isSharedKey(key)) return res.status(403).json({ error: 'Key is not shareable' });
@@ -230,22 +239,32 @@ export function registerSyncRoutes(app: Express) {
     if (Buffer.byteLength(value) > MAX_VALUE_BYTES) return res.status(413).json({ error: 'Value too large' });
     if (!store.has(key) && store.size >= MAX_KEYS) return res.status(429).json({ error: 'Key limit reached' });
 
-    const existing = store.get(key);
+    const internalKey = storageKey(c,key);
+    const existing = store.get(internalKey);
     let next = value;
     let merged = false;
+    if(c.role==='staff' && PATIENT_PERSONAL.has(key)) {
+      try {
+        const incoming=JSON.parse(value);
+        if(!Array.isArray(incoming) || incoming.some(r=>tenantOf(r)!==c.tenantId)) return res.status(403).json({error:'Tenant mismatch'});
+        const current=existing?JSON.parse(existing.value):[];
+        if(incoming.some(r=>current.some(p=>p.id===r.id && tenantOf(p)!==c.tenantId))) return res.status(403).json({error:'Foreign record identity'});
+        next=JSON.stringify([...current.filter(r=>tenantOf(r)!==c.tenantId),...incoming]);
+      }catch{return res.status(400).json({error:'Invalid records'});}
+    }
 
     if (c.role === 'patient') {
       const applied = applyPatientWrite(key, existing?.value, value, c);
       if (applied === null) return res.status(400).json({ error: 'Invalid collection payload' });
       next = applied;
       merged = true;
-    } else if (existing && Number(baseVersion) < existing.version) {
+    } else if (!PATIENT_PERSONAL.has(key) && existing && Number(baseVersion) < existing.version) {
       next = mergeValues(existing.value, value);
       merged = true;
     }
 
     if (existing && next === existing.value) {
-      return res.json({ success: true, value: viewFor(c, key, existing.value), version: existing.version, merged, unchanged: true });
+      return res.json({ success: true, value: viewFor(c, internalKey, existing.value), version: existing.version, merged, unchanged: true });
     }
 
     const entry: SyncEntry = {
@@ -254,14 +273,14 @@ export function registerSyncRoutes(app: Express) {
       updatedAt: new Date().toISOString(),
       origin: String(clientId).slice(0, 64),
     };
-    store.set(key, entry);
+    store.set(internalKey, entry);
     schedulePersist();
-    broadcast(key, entry);
+    broadcast(internalKey, entry);
     return res.json({ success: true, value: viewFor(c, key, entry.value), version: entry.version, merged });
   });
 
-  app.get('/api/sync/stream', (req, res) => {
-    const c = authed(req, res);
+  app.get('/api/sync/stream', async (req, res) => {
+    const c = await authed(req, res);
     if (!c) return;
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -272,8 +291,10 @@ export function registerSyncRoutes(app: Express) {
     res.write('retry: 3000\n\n');
     const stream: Stream = { res, claims: c };
     streams.add(stream);
-    const ping = setInterval(() => {
-      if (c.exp * 1000 < Date.now()) {
+    const ping = setInterval(async () => {
+      let valid=false;
+      try { valid=Boolean(await validateClaims(c)); }catch {}
+      if (!valid) {
         res.end(); // token expired → force the client to re-authenticate
         return;
       }

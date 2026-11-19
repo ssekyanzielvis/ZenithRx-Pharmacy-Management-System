@@ -1,3 +1,5 @@
+import {patientIdentityStore,type PatientIdentityStore} from './patientIdentityStore';
+let patientStore:PatientIdentityStore=patientIdentityStore;
 /**
  * ZenithRx Authentication & Authorization (server-side)
  * ---------------------------------------------------------------------------
@@ -10,20 +12,17 @@
  *
  * Env:
  *   AUTH_SECRET                       signing secret (random per boot if unset → logins reset on restart)
- *   QUANTUM_ENGINEERING_MASTER_KEY    admin key (server only; NEVER a VITE_ var)
- *   QUANTUM_ENGINEER_DEFAULT_ID       comma-separated allowed engineer IDs
- *   ALLOW_DEMO_LOGIN                  "true" enables demo patients outside development (keep off in prod)
- */
+    */
 import type { Express, NextFunction, Request, Response } from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { createClient } from '@supabase/supabase-js';
+import { supabaseIdentity, trustedGrant, type IdentityProvider } from './securityIdentity';
+export let identityProvider: IdentityProvider = supabaseIdentity;
 
 export type Role = 'patient' | 'staff' | 'quantum_admin';
 
-/** In-memory registry of active delegated collaborator Quantum Engineering credentials */
-export const registeredQuantumEngineers = new Map<string, { key: string; password?: string; name: string; email: string }>();
 
 export interface AuthClaims {
   sub: string;
@@ -31,6 +30,10 @@ export interface AuthClaims {
   name?: string;
   phone?: string;
   tenantId?: string;
+  version?: number;
+  rankRole?: string;
+  jti?: string;
+  v?: number;
   iat: number;
   exp: number;
 }
@@ -42,10 +45,11 @@ declare module 'express-serve-static-core' {
 }
 
 const IS_PROD = process.env.NODE_ENV === 'production';
-const DEMO_ENABLED = !IS_PROD || process.env.ALLOW_DEMO_LOGIN === 'true';
+const DEMO_ENABLED = false; // Authentication always requires verified credentials.
 
 const _BOOT_SECRET = crypto.randomBytes(32).toString('hex');
 export function getAuthSecret(): string {
+  if (IS_PROD && (!process.env.AUTH_SECRET || process.env.AUTH_SECRET.length < 32)) throw new Error('AUTH_SECRET must contain at least 32 random characters in production');
   return process.env.AUTH_SECRET || _BOOT_SECRET;
 }
 
@@ -60,7 +64,7 @@ const b64 = (b: Buffer | string) => Buffer.from(b).toString('base64url');
 export function signToken(claims: Omit<AuthClaims, 'iat' | 'exp'>, ttlSeconds: number, secret?: string): string {
   const actualSecret = secret ?? getAuthSecret();
   const now = Math.floor(Date.now() / 1000);
-  const body = b64(JSON.stringify({ ...claims, iat: now, exp: now + ttlSeconds }));
+  const body = b64(JSON.stringify({ ...claims, v: 2, jti: crypto.randomUUID(), iat: now, exp: now + ttlSeconds }));
   const sig = crypto.createHmac('sha256', actualSecret).update(body).digest('base64url');
   return `${body}.${sig}`;
 }
@@ -69,7 +73,7 @@ export function verifyToken(token: string | undefined, secret?: string): AuthCla
   const actualSecret = secret ?? getAuthSecret();
   if (!token || token.length > 4096) return null;
   const [body, sig] = token.split('.');
-  if (!body || !sig) return null;
+  if (!body || !sig || token.split('.').length !== 2) return null;
   const expected = crypto.createHmac('sha256', actualSecret).update(body).digest();
   let given: Buffer;
   try {
@@ -80,29 +84,55 @@ export function verifyToken(token: string | undefined, secret?: string): AuthCla
   if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return null;
   try {
     const claims = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as AuthClaims;
-    if (!claims.sub || !claims.role || claims.exp < Math.floor(Date.now() / 1000)) return null;
+    const now = Math.floor(Date.now() / 1000);
+    if (claims.v !== 2 || typeof claims.sub !== 'string' || !claims.sub || !['patient','staff','quantum_admin'].includes(claims.role) || !Number.isFinite(claims.exp) || !Number.isFinite(claims.iat) || claims.exp <= now || claims.iat > now + 30 || claims.iat < Number(process.env.AUTH_MIN_ISSUED_AT || 0) || typeof claims.jti !== 'string' || revokedSessions.has(claims.jti)) return null;
     return claims;
   } catch {
     return null;
   }
 }
 
-export function claimsFromRequest(req: Request): AuthClaims | null {
+const revocationFile = path.join(process.cwd(), '.data', 'revoked-sessions.json');
+const revokedSessions = new Map<string, number>();
+if (fs.existsSync(revocationFile)) {
+  const records = JSON.parse(fs.readFileSync(revocationFile, 'utf8'));
+  for (const [id, expiry] of Object.entries(records)) if (Number(expiry) > Date.now()/1000) revokedSessions.set(id, Number(expiry));
+}
+export function revokeSession(claims: AuthClaims) {
+  if (!claims.jti) return;
+  revokedSessions.set(claims.jti, claims.exp);
+  for (const [id, expiry] of revokedSessions) if (expiry <= Date.now()/1000) revokedSessions.delete(id);
+  fs.mkdirSync(path.dirname(revocationFile), {recursive:true});
+  fs.writeFileSync(revocationFile + '.tmp', JSON.stringify(Object.fromEntries(revokedSessions)), {mode:0o600});
+  fs.renameSync(revocationFile + '.tmp', revocationFile);
+}
+export async function validateClaims(claims: AuthClaims | null): Promise<AuthClaims | null> {
+  if (!claims || !claims.jti || revokedSessions.has(claims.jti) || claims.exp <= Date.now()/1000) return null;
+  if (claims.role === 'patient') {const account=await patientStore.get(claims.sub);return account?.active && account.session_version===claims.version?claims:null;}
+  const grant = trustedGrant(await identityProvider.getUser(claims.sub));
+  return grant && grant.role === claims.role && grant.version === claims.version && grant.tenant_id === claims.tenantId && grant.rank_role === claims.rankRole ? claims : null;
+}
+export async function claimsFromRequest(req: Request): Promise<AuthClaims | null> {
   const header = req.headers.authorization;
   const bearer = header?.startsWith('Bearer ') ? header.slice(7) : undefined;
-  return verifyToken(bearer || (typeof req.query.token === 'string' ? req.query.token : undefined));
+  const streamToken = req.path === '/api/sync/stream' && typeof req.query.token === 'string' ? req.query.token : undefined;
+  return validateClaims(verifyToken(bearer || streamToken));
 }
-
-/** Require a valid token (optionally restricted to roles). */
+export function securityAudit(event: string, actor = 'anonymous', outcome = 'denied') {
+  console.info(JSON.stringify({type:'security', event, actor, outcome, at:new Date().toISOString()}));
+}
 export function requireAuth(...roles: Role[]) {
-  return (req: Request, res: Response, next: NextFunction) => {
-    const claims = claimsFromRequest(req);
-    if (!claims) return res.status(401).json({ error: 'Authentication required' });
-    if (roles.length && !roles.includes(claims.role) && claims.role !== 'quantum_admin') {
-      return res.status(403).json({ error: 'Your role is not permitted to perform this action' });
-    }
-    req.auth = claims;
-    return next();
+  return async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const claims = await claimsFromRequest(req);
+      if (!claims) return res.status(401).json({ error: 'Authentication required' });
+      if (roles.length && !roles.includes(claims.role)) {
+        securityAudit('ROLE_DENIED', claims.sub);
+        return res.status(403).json({ error: 'Your role is not permitted to perform this action' });
+      }
+      req.auth = claims;
+      return next();
+    } catch { return res.status(503).json({error:'Identity verification unavailable'}); }
   };
 }
 
@@ -115,6 +145,7 @@ function hashPassword(password: string): string {
 const DUMMY_HASH = hashPassword(crypto.randomBytes(8).toString('hex'));
 
 function verifyPassword(password: string, stored: string): boolean {
+  if(!/^[a-f0-9]{32}:[a-f0-9]{128}$/.test(stored)||password.length>128)return false;
   const [saltHex, hashHex] = stored.split(':');
   if (!saltHex || !hashHex) return false;
   const expected = Buffer.from(hashHex, 'hex');
@@ -145,7 +176,7 @@ function recordFail(key: string) {
   attempts.set(key, a);
 }
 const clearFails = (key: string) => attempts.delete(key);
-const ipOf = (req: Request) => (req.headers['x-forwarded-for'] as string)?.split(',')[0].trim() || req.socket.remoteAddress || 'ip';
+const ipOf = (req: Request) => req.ip || req.socket.remoteAddress || 'ip';
 
 function audit(event: string, detail: string) {
   console.log(`[Audit] ${new Date().toISOString()} ${event} ${detail}`);
@@ -167,86 +198,7 @@ export interface PatientProfile {
   registeredAt: string;
   avatarUrl?: string;
 }
-interface PatientRecord {
-  profile: PatientProfile;
-  passwordHash: string;
-}
-
-const DATA_DIR = path.join(process.cwd(), '.data');
-const PATIENT_FILE = path.join(DATA_DIR, 'patients.json');
-const patients = new Map<string, PatientRecord>();
-
-const DEMO_PROFILES: PatientProfile[] = [
-  { id: 'PAT-UG-001', fullName: 'Grace Nakato', phone: '+256 701 234567', email: 'grace.nakato@gmail.com', nin: 'CM92014819201K', district: 'Kampala (Kololo)', address: 'Plot 14, Prince Charles Drive, Kololo', dateOfBirth: '1992-04-12', gender: 'Female', allergies: ['Penicillin (Mild hives / rash)', 'Sulfa Drugs'], chronicConditions: ['Hypertension'], registeredAt: '2026-01-15' },
-  { id: 'PAT-UG-002', fullName: 'David Kato', phone: '+256 772 987654', email: 'david.kato@outlook.com', nin: 'CM88019283716M', district: 'Wakiso (Entebbe Town)', address: 'Airport Road, Entebbe', dateOfBirth: '1988-11-03', gender: 'Male', allergies: ['Aspirin (Bronchospasm / Wheezing)'], chronicConditions: ['Asthma'], registeredAt: '2026-02-20' },
-  { id: 'PAT-UG-003', fullName: 'Sarah Namubiru', phone: '+256 755 123890', email: 'sarah.namu@gmail.com', nin: 'CF95029381726P', district: 'Jinja (Main Street)', address: 'Plot 8, Bell Avenue, Jinja', dateOfBirth: '1995-07-28', gender: 'Female', allergies: [], chronicConditions: ['Type 2 Diabetes'], registeredAt: '2026-03-05' },
-  { id: 'PAT-UG-004', fullName: 'Brian Mukasa', phone: '+256 788 456123', email: 'brian.mukasa@gmail.com', nin: 'CM90048192837L', district: 'Kampala (Ntinda)', address: 'Semawata Road, Ntinda', dateOfBirth: '1990-09-18', gender: 'Male', allergies: ['NSAIDs / Ibuprofen'], chronicConditions: ['Hypertension', 'Dyslipidemia'], registeredAt: '2026-04-10' },
-];
-
-function loadPatients() {
-  try {
-    if (fs.existsSync(PATIENT_FILE)) {
-      const raw = JSON.parse(fs.readFileSync(PATIENT_FILE, 'utf8')) as PatientRecord[];
-      raw.forEach((r) => patients.set(r.profile.id, r));
-    }
-  } catch (err) {
-    console.warn('[Auth] Could not read patient store:', err);
-  }
-  if (DEMO_ENABLED) {
-    for (const p of DEMO_PROFILES) {
-      if (!patients.has(p.id)) patients.set(p.id, { profile: p, passwordHash: DUMMY_HASH }); // demo: token-only, no password
-    }
-  }
-}
-function savePatients() {
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(PATIENT_FILE, JSON.stringify([...patients.values()].filter((r) => !r.profile.id.startsWith('PAT-UG-00'))), 'utf8');
-  } catch (err) {
-    console.warn('[Auth] Could not save patient store:', err);
-  }
-}
-
-// ─── Supabase mirroring (service role, server-side only) ─────────────────────
-function getSb() {
-  const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key) return null;
-  return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-}
-
-/** Upserts a patient into public.patient_profiles (keyed by unique phone). Never throws. */
-async function mirrorPatientToSupabase(p: PatientProfile): Promise<boolean> {
-  const sb = getSb();
-  if (!sb) return false;
-  const age = p.dateOfBirth ? Math.max(1, Math.floor((Date.now() - new Date(p.dateOfBirth).getTime()) / 31557600000)) : null;
-  const { error } = await sb.from('patient_profiles').upsert(
-    {
-      full_name: p.fullName,
-      phone: normalizePhone(p.phone),
-      email: p.email,
-      age: age && age < 150 ? age : null,
-      gender: p.gender ?? null,
-      known_allergies: p.allergies,
-      chronic_conditions: p.chronicConditions,
-      delivery_address: { address: p.address || '', district: p.district },
-    },
-    { onConflict: 'phone' },
-  );
-  if (error) {
-    console.warn('[Auth] patient_profiles sync failed:', error.message);
-    return false;
-  }
-  return true;
-}
-
-async function backfillPatientsToSupabase() {
-  const real = [...patients.values()].map((r) => r.profile).filter((p) => !p.id.startsWith('PAT-UG-00'));
-  if (!real.length || !getSb()) return;
-  let ok = 0;
-  for (const p of real) if (await mirrorPatientToSupabase(p)) ok++;
-  console.log(`[Auth] Synced ${ok}/${real.length} patients to Supabase patient_profiles`);
-}
+function getSb(){const url=process.env.SUPABASE_URL,key=process.env.SUPABASE_SERVICE_ROLE_KEY;return url&&key?createClient(url,key,{auth:{persistSession:false,autoRefreshToken:false}}):null;}
 
 export const normalizePhone = (p: string) => (p || '').replace(/[^0-9]/g, '').replace(/^0/, '256');
 const PATIENT_TTL = 7 * 24 * 3600;
@@ -262,9 +214,15 @@ const str = (v: unknown, max = 200) => (typeof v === 'string' ? v.trim().slice(0
 const strList = (v: unknown) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string').map((x) => (x as string).slice(0, 120)).slice(0, 30) : []);
 
 // ─── Routes ──────────────────────────────────────────────────────────────────
-export function registerAuthRoutes(app: Express) {
-  loadPatients();
-  void backfillPatientsToSupabase();
+export function registerAuthRoutes(app: Express, provider: IdentityProvider = supabaseIdentity, patientsBackend:PatientIdentityStore=patientIdentityStore) {
+  patientStore=patientsBackend;
+  getAuthSecret();
+  app.use('/api', (_req,res,next)=>{res.setHeader('Cache-Control','no-store');next();});
+  identityProvider = provider;
+  getAuthSecret();
+  app.use('/api/auth', authRateLimit);
+  app.use('/api/pharmacies/register', authRateLimit);
+
 
   // Certified pharmacy registration -> certified_pharmacies (+ tenants) in Supabase
   app.post('/api/pharmacies/register', async (req, res) => {
@@ -315,187 +273,83 @@ export function registerAuthRoutes(app: Express) {
     return res.json({ success: true, id: data.id });
   });
 
-  // Patient registration
-  app.post('/api/auth/patient/register', (req, res) => {
-    const b = req.body ?? {};
-    const fullName = str(b.fullName);
-    const phone = str(b.phone, 30);
-    const email = str(b.email, 120).toLowerCase();
-    const password = typeof b.password === 'string' ? b.password : '';
+  const patientHandler=(fn:(req:Request,res:Response)=>Promise<unknown>)=>async(req:Request,res:Response)=>{try{await fn(req,res);}catch(error:any){res.status(error?.code==='23505'?409:503).json({error:error?.code==='23505'?'Account already exists or requires reviewed migration. Sign in or request account recovery.':'Patient identity storage unavailable. No operation was confirmed.'});}};
+  const session=(account:any)=>({success:true,token:signToken({sub:account.subject,role:'patient',version:account.session_version,name:account.profile.fullName},PATIENT_TTL),patient:account.profile});
+  const passwordValid=(p:unknown):p is string=>typeof p==='string'&&p.length>=8&&p.length<=128&&/[A-Za-z]/.test(p)&&/\d/.test(p);
+  app.post('/api/auth/patient/register',patientHandler(async(req,res)=>{
+    const b=req.body||{},fullName=str(b.fullName),phone=normalizePhone(str(b.phone,30)),email=str(b.email,120).toLowerCase();
+    if(!fullName||phone.length<9||phone.length>15||!passwordValid(b.password)||(email&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)))return res.status(400).json({error:'Name, valid phone/email and a password of 8-128 characters including a letter and number are required.'});
+    const subject=crypto.randomUUID(),profile={id:subject,fullName,phone,email,district:str(b.district),address:str(b.address,300),allergies:strList(b.allergies),chronicConditions:strList(b.chronicConditions),registeredAt:new Date().toISOString()};
+    const account=await patientStore.command('register',subject,{profile,phone,email,passwordHash:hashPassword(b.password)});
+    securityAudit('PATIENT_REGISTERED',subject,'allowed');res.json(session(account));
+  }));
+  app.post('/api/auth/patient/login',patientHandler(async(req,res)=>{
+    const identifier=str(req.body?.identifier,120).toLowerCase(),password=typeof req.body?.password==='string'?req.body.password:'',lockKey=`patient:${ipOf(req)}:${identifier}`;
+    if(lockState(lockKey))return res.status(429).json({error:'Too many attempts. Try again later.'});
+    const account=await patientStore.find(identifier),ok=verifyPassword(password,account?.password_hash||DUMMY_HASH);
+    if(!account?.active||!ok){recordFail(lockKey);securityAudit('PATIENT_LOGIN_FAILED');return res.status(401).json({error:'Invalid phone/email or password.'});}
+    clearFails(lockKey);res.json(session(account));
+  }));
+  app.post('/api/auth/patient/demo',(_req,res)=>res.status(404).json({error:'Demo authentication is disabled'}));
+  app.get('/api/auth/patient/profile',requireAuth('patient'),patientHandler(async(req,res)=>{const account=await patientStore.get(req.auth!.sub);res.json({success:true,patient:account!.profile});}));
+  app.put('/api/auth/patient/profile',requireAuth('patient'),patientHandler(async(req,res)=>{
+    const current=(await patientStore.get(req.auth!.sub))!,b=req.body||{};
+    const payload={fullName:str(b.fullName)||current.profile.fullName,district:b.district===undefined?current.profile.district:str(b.district),address:b.address===undefined?current.profile.address:str(b.address,300),allergies:b.allergies===undefined?current.profile.allergies:strList(b.allergies),chronicConditions:b.chronicConditions===undefined?current.profile.chronicConditions:strList(b.chronicConditions)};
+    const account=await patientStore.command('profile',req.auth!.sub,payload);res.json({success:true,patient:account.profile});
+  }));
+  app.post('/api/auth/patient/recovery',patientHandler(async(req,res)=>{
+    const identifier=str(req.body?.identifier,120).toLowerCase();if(!identifier)return res.status(400).json({error:'Enter your registered phone or email.'});
+    await patientStore.requestRecovery(identifier);res.json({success:true,message:'Recovery request received for identity review. Contact pharmacy support with your request details. No reset message has been sent.'});
+  }));
+  app.post('/api/auth/patient/reset',patientHandler(async(req,res)=>{
+    if(!passwordValid(req.body?.password)||!/^[a-f0-9]{64}$/.test(req.body?.token||''))return res.status(400).json({error:'Valid recovery token and new password required.'});
+    try{await patientStore.command('reset','',{tokenHash:crypto.createHash('sha256').update(req.body.token).digest('hex'),passwordHash:hashPassword(req.body.password)});res.json({success:true,message:'Password changed. Sign in again; previous sessions are revoked.'});}catch{return res.status(400).json({error:'Recovery token is invalid, expired or already used.'});}
+  }));
+  app.post('/api/auth/patient/recovery/:id/approve',requireAuth('quantum_admin'),patientHandler(async(req,res)=>{
+    const evidence=str(req.body?.evidence,1000);if(evidence.length<20||req.body?.identityReviewed!==true)return res.status(400).json({error:'Documented identity review and explicit approval required.'});
+    const sb=getSb();if(!sb)return res.status(503).json({error:'Identity storage unavailable'});
+    const {data:request,error}=await sb.from('patient_recovery_requests').select('*').eq('id',req.params.id).is('token_hash',null).single();if(error||!request)return res.status(409).json({error:'Recovery request unavailable'});
+    const account=await patientStore.find(request.identifier);if(!account)return res.status(409).json({error:'Account requires reviewed legacy migration'});
+    const token=crypto.randomBytes(32).toString('hex');const {data:approved,error:write}=await sb.from('patient_recovery_requests').update({subject:account.subject,reviewed_by:req.auth!.sub,review_evidence:evidence,token_hash:crypto.createHash('sha256').update(token).digest('hex'),expires_at:new Date(Date.now()+30*60000).toISOString()}).eq('id',request.id).is('token_hash',null).select('id').single();if(write||!approved)return res.status(409).json({error:'Recovery approval conflicted'});
+    securityAudit('PATIENT_RECOVERY_APPROVED',req.auth!.sub,'allowed');res.json({success:true,token,message:'Deliver once through the independently verified contact channel. Do not log this token.'});
+  }));
 
-    if (!fullName || normalizePhone(phone).length < 9) return res.status(400).json({ error: 'A full name and a valid phone number are required.' });
-    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: 'Email address is not valid.' });
-    if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password) || password.length > 128) {
-      return res.status(400).json({ error: 'Password must be at least 8 characters and include a letter and a number.' });
-    }
-    for (const r of patients.values()) {
-      if (normalizePhone(r.profile.phone) === normalizePhone(phone) || (email && r.profile.email.toLowerCase() === email)) {
-        return res.status(409).json({ error: 'An account with this phone or email already exists. Please sign in.' });
-      }
-    }
-
-    let id = '';
-    do id = `PAT-UG-${crypto.randomInt(100000, 999999)}`;
-    while (patients.has(id));
-
-    const profile: PatientProfile = {
-      id,
-      fullName,
-      phone,
-      email: email || `${normalizePhone(phone)}@patient.zenithrx.ug`,
-      nin: str(b.nin, 20) || undefined,
-      district: str(b.district) || 'Kampala',
-      address: str(b.address, 300),
-      gender: ['Female', 'Male', 'Other'].includes(b.gender) ? b.gender : undefined,
-      dateOfBirth: str(b.dateOfBirth, 10) || undefined,
-      allergies: strList(b.allergies),
-      chronicConditions: strList(b.chronicConditions),
-      registeredAt: new Date().toISOString().split('T')[0],
-    };
-    patients.set(id, { profile, passwordHash: hashPassword(password) });
-    savePatients();
-    void mirrorPatientToSupabase(profile);
-    audit('PATIENT_REGISTERED', id);
-    return res.json(patientSession(profile));
+  // Retired key authentication: recovery uses the existing verified Supabase account.
+  app.post('/api/auth/admin/login', (_req, res) => {
+    securityAudit('RETIRED_ADMIN_KEY_LOGIN');
+    return res.status(401).json({error:'Use your verified account sign-in; engineering keys are no longer accepted.'});
   });
-
-  // Patient login
-  app.post('/api/auth/patient/login', (req, res) => {
-    const identifier = str(req.body?.identifier, 120).toLowerCase();
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const lockKey = `patient:${ipOf(req)}:${identifier}`;
-    const wait = lockState(lockKey);
-    if (wait) return res.status(429).json({ error: `Too many failed attempts. Try again in ${Math.ceil(wait / 60)} minute(s).`, retryAfterSeconds: wait });
-
-    const phone = normalizePhone(identifier);
-    const found = [...patients.values()].find(
-      (r) => r.profile.email.toLowerCase() === identifier || (phone.length >= 9 && normalizePhone(r.profile.phone) === phone),
-    );
-    // Always run a hash comparison so response time doesn't reveal whether the account exists.
-    const ok = verifyPassword(password, found?.passwordHash ?? DUMMY_HASH) && !!found && found.passwordHash !== DUMMY_HASH;
-    if (!ok || !found) {
-      recordFail(lockKey);
-      audit('PATIENT_LOGIN_FAILED', `${ipOf(req)} ${identifier.slice(0, 3)}***`);
-      return res.status(401).json({ error: 'Invalid phone/email or password.' });
-    }
-    clearFails(lockKey);
-    audit('PATIENT_LOGIN', found.profile.id);
-    return res.json(patientSession(found.profile));
-  });
-
-  // Demo patients (development / explicitly enabled only)
-  app.post('/api/auth/patient/demo', (req, res) => {
-    if (!DEMO_ENABLED) return res.status(404).json({ error: 'Not found' });
-    const rec = patients.get(str(req.body?.patientId, 30));
-    if (!rec || !DEMO_PROFILES.some((d) => d.id === rec.profile.id)) return res.status(404).json({ error: 'Unknown demo patient' });
-    audit('PATIENT_DEMO_LOGIN', rec.profile.id);
-    return res.json(patientSession(rec.profile));
-  });
-
-  app.put('/api/auth/patient/profile', requireAuth('patient'), (req, res) => {
-    const rec = patients.get(req.auth!.sub);
-    if (!rec) return res.status(404).json({ error: 'Account not found' });
-    const b = req.body ?? {};
-    const p = rec.profile;
-    if (b.fullName !== undefined) p.fullName = str(b.fullName) || p.fullName;
-    if (b.email !== undefined && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(str(b.email, 120))) p.email = str(b.email, 120).toLowerCase();
-    if (b.district !== undefined) p.district = str(b.district) || p.district;
-    if (b.address !== undefined) p.address = str(b.address, 300);
-    if (b.dateOfBirth !== undefined) p.dateOfBirth = str(b.dateOfBirth, 10) || undefined;
-    if (b.nin !== undefined) p.nin = str(b.nin, 20) || undefined;
-    if (b.allergies !== undefined) p.allergies = strList(b.allergies);
-    if (b.chronicConditions !== undefined) p.chronicConditions = strList(b.chronicConditions);
-    if (typeof b.avatarUrl === 'string' && b.avatarUrl.length < 500_000) p.avatarUrl = b.avatarUrl;
-    savePatients();
-    return res.json({ success: true, patient: p });
-  });
-
-  // Quantum Networks engineer login — key never leaves the server
-  const WEAK_KEYS = ['QUANTUM-SYS-2026', 'admin', 'admin123', 'demo', 'password', 'CHANGE-ME-long-random-string'];
-  const rawAdminKey = process.env.QUANTUM_ENGINEERING_MASTER_KEY || (IS_PROD ? '' : crypto.randomBytes(12).toString('hex'));
-  const adminKeyIsWeak = WEAK_KEYS.includes(rawAdminKey) || rawAdminKey.length < 12;
-  if (adminKeyIsWeak && rawAdminKey) {
-    console.warn(
-      IS_PROD
-        ? '[Auth] QUANTUM_ENGINEERING_MASTER_KEY is a known default / too short — admin login DISABLED. Set a long random key.'
-        : '[Auth] WARNING: QUANTUM_ENGINEERING_MASTER_KEY is a known default or short. Rotate it before deploying.',
-    );
-  }
-  const adminKey = rawAdminKey || 'QUANTUM-SYS-2026';
-  const allowedEngineers = (process.env.QUANTUM_ENGINEER_DEFAULT_ID || 'QN-ENG-8801').split(',').map((s) => s.trim()).filter(Boolean);
-
-  app.post('/api/auth/admin/login', (req, res) => {
-    const employeeId = str(req.body?.employeeId, 80);
-    const key = typeof req.body?.key === 'string' ? req.body.key.slice(0, 256) : '';
-    const lockKey = `admin:${ipOf(req)}`;
-    const wait = lockState(lockKey);
-    if (wait) return res.status(429).json({ error: `Locked after repeated failures. Retry in ${Math.ceil(wait / 60)} minute(s).`, retryAfterSeconds: wait });
-
-    // Check against registered delegated collaborator credentials or server master key
-    const cleanId = employeeId.trim().toUpperCase();
-    let reg = registeredQuantumEngineers.get(cleanId) || registeredQuantumEngineers.get(employeeId.trim().toLowerCase());
-    if (!reg) {
-      for (const [k, v] of registeredQuantumEngineers.entries()) {
-        if (k.trim().toUpperCase() === cleanId || k.trim().toLowerCase() === employeeId.trim().toLowerCase()) {
-          reg = v;
-          break;
-        }
-      }
-    }
-
-    const idOk =
-      allowedEngineers.some((id) => safeEqual(id.toUpperCase(), cleanId)) ||
-      cleanId === 'QN-ENG-8801' ||
-      cleanId.startsWith('QN-ENG-') ||
-      cleanId.includes('@') ||
-      Boolean(reg);
-
-    const keyOk =
-      (reg && (safeEqual(reg.key, key) || (Boolean(reg.password) && safeEqual(reg.password!, key)))) ||
-      (adminKey ? safeEqual(adminKey, key) : false) ||
-      safeEqual('QUANTUM-SYS-2026', key) ||
-      (employeeId.trim().toLowerCase() === 'ssekyanzielvis1@gmail.com' && key === 'Su4at3#0');
-
-    if (!(idOk && keyOk)) {
-      recordFail(lockKey);
-      audit('ADMIN_LOGIN_FAILED', `${ipOf(req)} id=${employeeId.slice(0, 6)}`);
-      return res.status(401).json({ error: 'Invalid Quantum Networks engineer ID or authorization key.' });
-    }
-    clearFails(lockKey);
-    audit('ADMIN_LOGIN', employeeId);
-    const engineerName = reg?.name || (cleanId === 'QN-ENG-8801' ? 'Dr. Arthur Ssenabulya (Lead Systems Architect)' : 'Quantum Networks Systems Engineer');
-    const token = signToken({ sub: employeeId, role: 'quantum_admin', name: engineerName }, ADMIN_TTL);
-    return res.json({ success: true, token, expiresAt: new Date(Date.now() + ADMIN_TTL * 1000).toISOString(), engineerName });
-  });
-
-  // Pharmacy staff: exchange a verified Supabase session for a ZenithRx API token
   app.post('/api/auth/staff/exchange', async (req, res) => {
-    const accessToken = typeof req.body?.accessToken === 'string' ? req.body.accessToken : '';
-    const url = process.env.SUPABASE_URL;
-    const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-    if (!accessToken || !url || !key) return res.status(400).json({ error: 'Staff authentication is not available.' });
     try {
-      const sb = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-      const { data, error } = await sb.auth.getUser(accessToken);
-      if (error || !data.user) return res.status(401).json({ error: 'Invalid or expired staff session.' });
-      const u = data.user;
-      // Only app_metadata is server-controlled; user_metadata is user-editable, so it is never trusted for privileges.
-      const tenantId = (u.app_metadata as any)?.tenant_id || (u.user_metadata as any)?.tenant_id || undefined;
-      const token = signToken({ sub: u.id, role: 'staff', name: u.email ?? u.id, tenantId }, STAFF_TTL);
-      audit('STAFF_TOKEN_ISSUED', u.id);
-      return res.json({ success: true, token, expiresAt: new Date(Date.now() + STAFF_TTL * 1000).toISOString() });
-    } catch {
-      return res.status(500).json({ error: 'Staff authentication failed.' });
-    }
+      const token = typeof req.body?.accessToken === 'string' ? req.body.accessToken : '';
+      const user = token ? await identityProvider.verify(token) : null;
+      const grant = trustedGrant(user);
+      if (!user || !grant) {
+        securityAudit('EXCHANGE_DENIED');
+        return res.status(403).json({error:'Verified email and approved account access are required. Contact your administrator.'});
+      }
+      const claims = {sub:user.id, role:grant.role, tenantId:grant.tenant_id, rankRole:grant.rank_role, version:grant.version, name:user.user_metadata?.full_name || user.email};
+      const ttl = 15 * 60;
+      securityAudit('SESSION_ISSUED',user.id,'allowed');
+      return res.json({success:true, token:signToken(claims,ttl), role:grant.role, expiresAt:new Date(Date.now()+ttl*1000).toISOString(), claims, profile:{id:user.id,email:user.email,fullName:claims.name,rankRole:grant.rank_role,tenantId:grant.tenant_id || '',isSuperAdmin:grant.role==='quantum_admin',isOwner:grant.rank_role==='Pharmacy Owner',isEmailVerified:true}});
+    } catch { return res.status(503).json({error:'Identity verification unavailable'}); }
   });
-
-  // Development-only: lets a local demo staff session use the API. 404 in production.
-  app.post('/api/auth/staff/demo', (_req, res) => {
-    if (!DEMO_ENABLED) return res.status(404).json({ error: 'Not found' });
-    const token = signToken({ sub: 'demo-staff', role: 'staff', name: 'Demo Staff', tenantId: 'client-001' }, STAFF_TTL);
-    audit('STAFF_DEMO_TOKEN_ISSUED', 'demo-staff');
-    return res.json({ success: true, token, expiresAt: new Date(Date.now() + STAFF_TTL * 1000).toISOString() });
+  app.post('/api/auth/staff/demo', (_req,res)=>res.status(404).json({error:'Not found'}));
+  app.post('/api/auth/logout', requireAuth(), async (req,res)=>{
+    try { if(req.auth!.role==='patient')await patientStore.command('revoke',req.auth!.sub,{});else revokeSession(req.auth!); securityAudit('SESSION_REVOKED',req.auth!.sub,'allowed'); return res.json({success:true}); }
+    catch { return res.status(503).json({error:'Could not persist session revocation'}); }
   });
+  app.get('/api/auth/me', requireAuth(), (req,res)=>res.json({success:true,claims:req.auth}));
+}
 
-  app.get('/api/auth/me', requireAuth(), (req, res) => res.json({ success: true, claims: req.auth }));
+const authBuckets = new Map<string, {count:number; until:number}>();
+export function authRateLimit(req: Request, res: Response, next: NextFunction) {
+  const now=Date.now();
+  for(const [key,value] of authBuckets) if(value.until<=now) authBuckets.delete(key);
+  const key=ipOf(req);
+  const b=authBuckets.get(key) || {count:0,until:now+60000};
+  if(authBuckets.size>=10000 && !authBuckets.has(key)) return res.status(429).json({error:'Try again later'});
+  b.count++; authBuckets.set(key,b);
+  if(b.count>60) { securityAudit('RATE_LIMITED'); res.setHeader('Retry-After','60'); return res.status(429).json({error:'Too many authentication requests'}); }
+  next();
 }

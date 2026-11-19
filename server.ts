@@ -1,18 +1,28 @@
+import {requestTelemetry,installHealth} from './operations';
+import {registerPatientDataRoutes} from './patientDataRoutes';
+import {registerPosPaymentRoutes} from './posPaymentRoutes';
 import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, Type } from '@google/genai';
 import crypto from 'crypto';
-import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, CopyObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { createClient as createSupabaseClient } from '@supabase/supabase-js';
 import { registerSyncRoutes } from './syncRoutes';
-import { registerAuthRoutes, requireAuth, registeredQuantumEngineers, signToken } from './authRoutes';
-import nodemailer from 'nodemailer';
+import { registerAuthRoutes, requireAuth } from './authRoutes';
+import { registerCollaboratorRoutes } from './collaboratorRoutes';
 import fs from 'fs';
 
 const app = express();
+app.disable('x-powered-by');
+app.use(requestTelemetry);
+installHealth(app, async()=>{
+ const sb=getSupabaseAdmin();if(!sb)return false;
+ const {error}=await sb.from('pharmacy_operations').select('request_id').limit(0).abortSignal(AbortSignal.timeout(3000));
+ return !error;
+});
 const PORT = Number(process.env.PORT ?? 3000);
 const HOST = process.env.HOST ?? '0.0.0.0';
 
@@ -55,7 +65,7 @@ app.use((req, res, next) => {
 
   const origin = req.headers.origin;
   const isLocalNetwork = origin && /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(origin);
-  const isAllowedHost = origin && (allowedOrigins.includes(origin) || origin.endsWith('.zenithrx.com') || origin.endsWith('.vercel.app') || isLocalNetwork);
+  const isAllowedHost = origin && (allowedOrigins.includes(origin) || (process.env.NODE_ENV !== 'production' && isLocalNetwork));
 
   if (origin && isAllowedHost) {
     res.setHeader('Access-Control-Allow-Origin', origin);
@@ -75,7 +85,7 @@ app.use((req, res, next) => {
 // API Rate Limiting & Authentication Quarantine Engine (Scoped to /api routes only)
 app.use('/api', (req, res, next) => {
   const isDev = process.env.NODE_ENV !== 'production';
-  const clientIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0].trim() || req.socket.remoteAddress || '127.0.0.1';
+  const clientIp = req.ip || req.socket.remoteAddress || '127.0.0.1';
   const isLocalhost = clientIp === '127.0.0.1' || clientIp === '::1' || clientIp === 'localhost' || clientIp.includes('127.0.0.1');
 
   const now = Date.now();
@@ -126,6 +136,7 @@ app.use(express.json({ limit: '10mb' }));
 // ─── Authentication, Authorization & API guards ──────────────────────────────────
 registerAuthRoutes(app);
 registerSyncRoutes(app);
+registerCollaboratorRoutes(app);
 
 // Every remaining /api route requires a valid signed token, except public health/security
 // beacons, the payment-provider webhook (verified by its own signature), medicine catalog and auth endpoints.
@@ -135,7 +146,6 @@ const PUBLIC_API = [
   /^\/api\/auth\//,
   /^\/api\/payments\/webhook\//,
   /^\/api\/medicines/,
-  /^\/api\/collaborators/,
 ];
 
 // Serve static pharmaceutical product shots
@@ -198,14 +208,9 @@ function getAIClient() {
   });
 }
 
-// Health check endpoint
-app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'ZenithRx Pharmacy Management System', version: 'v3.2', securityHardened: true });
-});
-
 // Security Endpoint: Report & Triage Failed Login Attempt
 app.post('/api/security/failed-login', (req, res) => {
-  const clientIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0].trim() || req.socket.remoteAddress || '127.0.0.1';
+  const clientIp = req.ip || req.socket.remoteAddress || '127.0.0.1';
   const { email } = req.body;
   const now = Date.now();
 
@@ -220,7 +225,7 @@ app.post('/api/security/failed-login', (req, res) => {
   // 30 Failed Logins Trigger -> Auto Quarantine for 24 Hours
   if (bucket.failedAuthCount >= 30) {
     bucket.quarantinedUntil = now + 24 * 60 * 60 * 1000;
-    console.warn(`[SECURITY ALERT] 30 Failed Logins detected from IP ${clientIp} targeting ${email}. Automated 24h quarantine applied.`);
+    console.warn(JSON.stringify({event:'ip_quarantined'}));
     return res.status(403).json({
       status: 'QUARANTINED',
       message: 'Security Alert: 30 failed login attempts detected. IP has been quarantined for 24 hours.',
@@ -237,923 +242,6 @@ app.post('/api/security/failed-login', (req, res) => {
 });
 
 // ─── Outbound Collaborator Invitation Email Dispatch Engine ─────────────────
-function getMailTransporter() {
-  const host = process.env.SMTP_HOST || (process.env.SMTP_USER?.includes('@gmail.com') ? 'smtp.gmail.com' : undefined);
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
-
-  if (!host || !user || !pass) {
-    return null;
-  }
-
-  const port = Number(process.env.SMTP_PORT || (host === 'smtp.gmail.com' ? 465 : 587));
-  const secure = process.env.SMTP_SECURE ? process.env.SMTP_SECURE === 'true' : port === 465;
-
-  return nodemailer.createTransport({
-    host,
-    port,
-    secure,
-    auth: {
-      user,
-      pass,
-    },
-    tls: {
-      rejectUnauthorized: false,
-    },
-  });
-}
-
-function generateInviteEmailHtml(data: {
-  recipientName: string;
-  recipientEmail: string;
-  role: string;
-  domainScope: string;
-  invitationLink: string;
-  invitationToken: string;
-  expiresAt: string;
-  grantedBy: string;
-  permissionsList: string[];
-}): string {
-  const expiresDateStr = new Date(data.expiresAt).toLocaleDateString('en-GB', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  });
-
-  const controlsItems = (data.permissionsList || [])
-    .map(
-      (perm) => `
-      <div style="padding: 8px 12px; margin-bottom: 6px; background-color: #F8FBFA; border: 1px solid #E3ECE8; border-radius: 8px; font-size: 11px; color: #263B33;">
-        <span style="color: #20A66A; font-weight: bold; margin-right: 6px;">&#10003;</span>
-        ${perm}
-      </div>`
-    )
-    .join('');
-
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <title>ZenithRx Official Delegated Appointment</title>
-</head>
-<body style="margin: 0; padding: 0; background-color: #F4F7FB; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #263B33;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #F4F7FB; padding: 30px 15px;">
-    <tr>
-      <td align="center">
-        <table width="100%" max-width="600" cellpadding="0" cellspacing="0" style="max-width: 600px; background-color: #ffffff; border-radius: 20px; border: 1px solid #E3ECE8; overflow: hidden; box-shadow: 0 4px 16px rgba(0,0,0,0.06);">
-          <tr>
-            <td style="background-color: #0D1A2A; padding: 24px 30px; text-align: left; border-bottom: 2px solid #20A66A;">
-              <span style="display: inline-block; background-color: rgba(32,166,106,0.18); border: 1px solid rgba(32,166,106,0.4); color: #20A66A; font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; padding: 3px 8px; border-radius: 6px; margin-bottom: 8px;">
-                SUPERUSER GOVERNANCE §11.17
-              </span>
-              <h1 style="color: #ffffff; font-size: 20px; font-weight: 800; margin: 0; letter-spacing: -0.5px;">
-                ZenithRx Enterprise Pharmacy Management System
-              </h1>
-              <p style="color: #94A3B8; font-size: 12px; margin: 4px 0 0 0;">
-                Official Delegated Administrative Appointment &amp; Credential Setup
-              </p>
-            </td>
-          </tr>
-          <tr>
-            <td style="padding: 30px 30px 20px 30px; line-height: 1.6; font-size: 13px; color: #263B33;">
-              <p style="margin-top: 0; font-size: 16px; font-weight: 700; color: #0D1A2A;">
-                Dear ${data.recipientName},
-              </p>
-              <p style="color: #4A6359; margin-bottom: 20px; font-size: 13px;">
-                You have been officially granted delegated administrative authority on the <strong>ZenithRx Platform</strong> by <strong>${data.grantedBy}</strong> (System Administrator).
-              </p>
-              
-              <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #F8FBFA; border: 1px solid #E3ECE8; border-radius: 14px; margin-bottom: 22px;">
-                <tr>
-                  <td width="50%" style="padding: 12px 16px; border-bottom: 1px solid #E3ECE8;">
-                    <span style="font-size: 10px; font-weight: 700; text-transform: uppercase; color: #5E7A70; display: block;">Designated Role</span>
-                    <strong style="color: #20A66A; font-size: 14px;">${data.role}</strong>
-                  </td>
-                  <td width="50%" style="padding: 12px 16px; border-bottom: 1px solid #E3ECE8;">
-                    <span style="font-size: 10px; font-weight: 700; text-transform: uppercase; color: #5E7A70; display: block;">Domain Scope</span>
-                    <strong style="color: #0D1A2A; font-size: 13px;">${(data.domainScope || 'CLINICAL_OVERSIGHT').replace(/_/g, ' ')}</strong>
-                  </td>
-                </tr>
-                <tr>
-                  <td width="50%" style="padding: 12px 16px;">
-                    <span style="font-size: 10px; font-weight: 700; text-transform: uppercase; color: #5E7A70; display: block;">Invitation Token</span>
-                    <span style="font-family: monospace; font-size: 12px; font-weight: bold; color: #0D1A2A;">${data.invitationToken}</span>
-                  </td>
-                  <td width="50%" style="padding: 12px 16px;">
-                    <span style="font-size: 10px; font-weight: 700; text-transform: uppercase; color: #5E7A70; display: block;">Appointment Validity</span>
-                    <strong style="color: #0D1A2A; font-size: 12px;">Until ${expiresDateStr}</strong>
-                  </td>
-                </tr>
-              </table>
-
-              <h3 style="font-size: 12px; font-weight: 800; color: #0D1A2A; margin: 0 0 10px 0; text-transform: uppercase; letter-spacing: 0.5px;">
-                Authorized Level of Access Rights &amp; What You Can Control (§11.17):
-              </h3>
-              <div style="margin-bottom: 24px;">
-                ${controlsItems}
-              </div>
-
-              <div style="background-color: #E8F7F0; border: 1px solid rgba(32,166,106,0.3); border-radius: 14px; padding: 18px; text-align: center; margin: 25px 0;">
-                <p style="margin: 0 0 12px 0; font-size: 13px; font-weight: 700; color: #1E744F;">
-                  Activate Your Administrative Authority &amp; Create Your Password
-                </p>
-                <a href="${data.invitationLink}" style="display: inline-block; background-color: #20A66A; color: #ffffff; font-size: 13px; font-weight: 800; text-decoration: none; padding: 12px 28px; border-radius: 10px; box-shadow: 0 4px 10px rgba(32,166,106,0.3);">
-                  Accept Appointment &amp; Set Up Password &rarr;
-                </a>
-              </div>
-
-              <p style="font-size: 11px; color: #5E7A70; line-height: 1.5; margin-top: 15px;">
-                Direct URL fallback:<br>
-                <a href="${data.invitationLink}" style="color: #20A66A; word-break: break-all;">${data.invitationLink}</a>
-              </p>
-            </td>
-          </tr>
-          <tr>
-            <td style="background-color: #F8FBFA; border-top: 1px solid #E3ECE8; padding: 16px 30px; font-size: 10px; color: #87A196; line-height: 1.5; text-align: center;">
-              <strong>National Drug Authority (NDA) Uganda Governance Notice:</strong><br>
-              This notification contains administrative authority appointment credentials for the recipient ${data.recipientEmail}. If you are not the intended recipient, notify security@zenithrx.ug immediately.
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
-}
-
-function generateInviteEmailText(data: {
-  recipientName: string;
-  recipientEmail: string;
-  role: string;
-  domainScope: string;
-  invitationLink: string;
-  invitationToken: string;
-  expiresAt: string;
-  grantedBy: string;
-  permissionsList: string[];
-}): string {
-  return `ZENITHRX ENTERPRISE PHARMACY MANAGEMENT SYSTEM
-OFFICIAL DELEGATED ADMINISTRATIVE APPOINTMENT (§11.17)
-
-Dear ${data.recipientName},
-
-You have been formally appointed with delegated administrative authority on the ZenithRx Platform by ${data.grantedBy}.
-
-APPOINTMENT SUMMARY:
-- Role: ${data.role}
-- Domain Scope: ${data.domainScope}
-- Security Token: ${data.invitationToken}
-- Valid Until: ${new Date(data.expiresAt).toLocaleDateString()}
-
-AUTHORIZED CONTROLS & RIGHTS:
-${(data.permissionsList || []).map((p) => `- ${p}`).join('\n')}
-
-TO ACTIVATE YOUR APPOINTMENT & CREATE YOUR PASSWORD:
-Open the secure link below in your browser:
-${data.invitationLink}
-
-National Drug Authority (NDA) Uganda Statutory Compliance Notice.
-For assistance, contact: quantumnetworks@gmail.com`;
-}
-
-// Check Email Delivery Subsystem Status
-app.get('/api/collaborators/email-status', (_req, res) => {
-  const host = process.env.SMTP_HOST || (process.env.SMTP_USER?.includes('@gmail.com') ? 'smtp.gmail.com' : undefined);
-  const user = process.env.SMTP_USER;
-  const isConfigured = !!(host && user && process.env.SMTP_PASS);
-
-  res.json({
-    isConfigured,
-    smtpHost: host || 'Not set (e.g. smtp.gmail.com)',
-    smtpPort: process.env.SMTP_PORT || '465',
-    smtpUserMasked: user ? `${user.slice(0, 3)}***@${user.split('@')[1] || 'domain'}` : 'Not set',
-    smtpFrom: process.env.SMTP_FROM || 'ZenithRx Enterprise <notifications@zenithrx.ug>',
-  });
-});
-
-// ─── Persistent Server Store for Delegated Collaborators ─────────────────────
-const DATA_DIR_COLLABS = path.join(process.cwd(), '.data');
-const COLLABORATORS_FILE = path.join(DATA_DIR_COLLABS, 'collaborators.json');
-
-const serverCollaborators = new Map<string, any>();
-
-function loadServerCollaborators() {
-  try {
-    if (fs.existsSync(COLLABORATORS_FILE)) {
-      const list = JSON.parse(fs.readFileSync(COLLABORATORS_FILE, 'utf8'));
-      if (Array.isArray(list)) {
-        list.forEach((c) => {
-          if (c.invitationToken) serverCollaborators.set(c.invitationToken, c);
-          if (c.id) serverCollaborators.set(c.id, c);
-          if (c.email) serverCollaborators.set(`email:${c.email.toLowerCase()}`, c);
-        });
-      }
-    }
-  } catch (err) {
-    console.warn('[Collaborators] Could not read collaborators store:', err);
-  }
-
-  // Pre-seed Namuli Eng so invitation token works out of the box in all browsers
-  const namuliRecord = {
-    id: 'COLLAB-NAMULI',
-    fullName: 'Namuli , Eng',
-    email: 'namulishakirahfavour@gmail.com',
-    phone: '0745193699',
-    role: 'Domain Admin',
-    domainScope: 'CLINICAL_OVERSIGHT',
-    assignedTenants: ['ALL'],
-    grantedBy: 'Arthur Ssenabulya (Platform SysAdmin)',
-    grantedAt: '2026-10-20T10:00:00.000Z',
-    expiresAt: '2027-01-18T23:59:59.000Z',
-    status: 'INVITATION_PENDING',
-    sessionTokenStatus: 'PENDING_INVITE',
-    invitationToken: 'INV-NAMULI-TEST',
-    permissions: {
-      tenantOnboarding: false,
-      tierManagement: false,
-      policyConfiguration: true,
-      dispensingOverrides: true,
-      posSettings: false,
-      aiSafetyControls: true,
-      collaboratorManagement: false,
-      complianceExport: true,
-    },
-  };
-  if (!serverCollaborators.has('INV-NAMULI-TEST') && !serverCollaborators.has('email:namulishakirahfavour@gmail.com')) {
-    serverCollaborators.set('INV-NAMULI-TEST', namuliRecord);
-    serverCollaborators.set(namuliRecord.id, namuliRecord);
-    serverCollaborators.set(`email:${namuliRecord.email.toLowerCase()}`, namuliRecord);
-  }
-
-  // Populate Quantum Engineering Registry so QuantumAdminGate accepts them immediately
-  for (const c of serverCollaborators.values()) {
-    const key = (c.engineeringMasterKey || c.password || 'QUANTUM-SYS-2026').trim();
-    const entry = { key, password: c.password ? String(c.password).trim() : undefined, name: c.fullName, email: c.email };
-    if (c.engineerId) {
-      registeredQuantumEngineers.set(c.engineerId.trim(), entry);
-      registeredQuantumEngineers.set(c.engineerId.trim().toUpperCase(), entry);
-    }
-    if (c.email) {
-      registeredQuantumEngineers.set(c.email.trim().toLowerCase(), entry);
-    }
-  }
-
-  // Pre-register Lead Systems Architect Dr. Arthur Ssenabulya
-  registeredQuantumEngineers.set('QN-ENG-8801', {
-    key: process.env.QUANTUM_ENGINEERING_MASTER_KEY || 'QUANTUM-SYS-2026',
-    name: 'Dr. Arthur Ssenabulya (Lead Systems Architect)',
-    email: 'arthur.ssenabulya@quantumnetworks.ug',
-  });
-
-  // Pre-register Platform System Administrator Elvis Ssekyanzi
-  registeredQuantumEngineers.set('ssekyanzielvis1@gmail.com', {
-    key: 'Su4at3#0',
-    name: 'Elvis Ssekyanzi (Platform SysAdmin)',
-    email: 'ssekyanzielvis1@gmail.com',
-  });
-}
-
-function saveServerCollaborators() {
-  try {
-    fs.mkdirSync(DATA_DIR_COLLABS, { recursive: true });
-    const unique = Array.from(new Set(serverCollaborators.values()));
-    fs.writeFileSync(COLLABORATORS_FILE, JSON.stringify(unique, null, 2), 'utf8');
-  } catch (err) {
-    console.warn('[Collaborators] Could not save collaborators store:', err);
-  }
-}
-
-loadServerCollaborators();
-
-// Endpoint: Lookup collaborator by invitation token or ID (enables multi-browser & incognito invite acceptance)
-app.get('/api/collaborators/invite/:token', (req, res) => {
-  const token = req.params.token;
-  if (!token) return res.status(400).json({ success: false, error: 'Token required' });
-
-  let found = serverCollaborators.get(token) || serverCollaborators.get(token.toUpperCase());
-  if (!found) {
-    for (const c of serverCollaborators.values()) {
-      if (
-        c.invitationToken === token ||
-        c.invitationToken?.toLowerCase() === token.toLowerCase() ||
-        c.id === token ||
-        (token.includes('@') && c.email?.toLowerCase() === token.toLowerCase())
-      ) {
-        found = c;
-        break;
-      }
-    }
-  }
-
-  if (found) {
-    return res.json({ success: true, collaborator: found });
-  }
-  return res.status(404).json({ success: false, message: 'Invitation token not found on server' });
-});
-
-// Endpoint: Get all collaborators from server
-app.get('/api/collaborators', (_req, res) => {
-  const unique = Array.from(new Set(serverCollaborators.values()));
-  return res.json({ success: true, collaborators: unique });
-});
-
-// ─── Supabase Admin Synchronization Engine ──────────────────────────────────
-const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-const supabaseAdmin = (supabaseUrl && supabaseServiceKey) ? createSupabaseClient(supabaseUrl, supabaseServiceKey) : null;
-
-async function syncCollaboratorToSupabase(collab: any, plainPassword?: string) {
-  if (!supabaseAdmin || !collab?.email) return;
-  try {
-    const email = collab.email.toLowerCase().trim();
-    const pwd = plainPassword || collab.password || 'ZenithRx#2026Admin!';
-    
-    // 1. Try to create or retrieve user in auth.users
-    let userId: string | null = null;
-    const { data: createData, error: createError } = await supabaseAdmin.auth.admin.createUser({
-      email,
-      password: pwd,
-      email_confirm: true,
-      user_metadata: {
-        full_name: collab.fullName || 'Enterprise Administrator',
-        role: 'Super Admin',
-        is_owner: true,
-        is_super_admin: true,
-        domain_scope: collab.domainScope || 'FULL_PLATFORM'
-      },
-      app_metadata: {
-        is_super_admin: true
-      }
-    });
-
-    if (createData?.user?.id) {
-      userId = createData.user.id;
-    } else if (createError) {
-      // If user already exists, retrieve ID from auth.users
-      const { data: listData } = await supabaseAdmin.auth.admin.listUsers();
-      const userList = (listData?.users || []) as any[];
-      const existing = userList.find((u) => u.email?.toLowerCase() === email);
-      if (existing) {
-        userId = existing.id;
-        if (plainPassword || collab.password) {
-          await supabaseAdmin.auth.admin.updateUserById(userId, {
-            password: pwd,
-            email_confirm: true,
-            user_metadata: {
-              full_name: collab.fullName || 'Enterprise Administrator',
-              role: 'Super Admin',
-              is_owner: true,
-              is_super_admin: true
-            },
-            app_metadata: {
-              is_super_admin: true
-            }
-          });
-        }
-      } else {
-        console.warn(`[SupabaseSync] Notice creating auth user (${email}):`, createError.message);
-      }
-    }
-
-    // 2. Synchronize to public.users table
-    if (userId) {
-      const { error: profileError } = await supabaseAdmin.from('users').upsert({
-        id: userId,
-        tenant_id: '00000000-0000-0000-0000-000000000001',
-        email,
-        full_name: collab.fullName || 'Enterprise Administrator',
-        phone: collab.phone || '',
-        rank_role: 'Super Admin',
-        is_owner: true,
-        is_super_admin: true,
-        status: 'active',
-        subscription_status: 'active',
-        billing_cycle: 'monthly',
-        selected_tier: 'Professional',
-        access_rights: {
-          can_access_pos: true,
-          can_manage_inventory: true,
-          can_process_prescriptions: true,
-          can_approve_reorders: true,
-          can_view_reports: true,
-          can_submit_insurance: true,
-          can_use_ai_assistant: true,
-          can_manage_staff_accounts: true
-        }
-      }, { onConflict: 'id' });
-
-      if (profileError) {
-        console.warn(`[SupabaseSync] Notice syncing public.users profile (${email}):`, profileError.message);
-      } else {
-        console.log(`[SupabaseSync] Successfully synced administrator ${email} to auth.users and public.users`);
-      }
-    }
-  } catch (err: any) {
-    console.warn(`[SupabaseSync] Background sync exception for ${collab?.email}:`, err?.message || err);
-  }
-}
-
-// Endpoint: Sync collaborator from client into persistent server store
-app.post('/api/collaborators/sync', (req, res) => {
-  const { collaborator } = req.body;
-  if (collaborator && (collaborator.invitationToken || collaborator.id)) {
-    if (collaborator.invitationToken) serverCollaborators.set(collaborator.invitationToken, collaborator);
-    if (collaborator.id) serverCollaborators.set(collaborator.id, collaborator);
-    if (collaborator.email) serverCollaborators.set(`email:${collaborator.email.toLowerCase()}`, collaborator);
-    saveServerCollaborators();
-
-    // Trigger background sync to Supabase auth.users & public.users
-    syncCollaboratorToSupabase(collaborator, collaborator.password).catch(() => {});
-  }
-  return res.json({ success: true });
-});
-
-// Endpoint: Authenticate Delegated Administrator by Email & Password (used by AdminLoginPage)
-app.post('/api/collaborators/login', (req, res) => {
-  const email = (req.body?.email || '').trim().toLowerCase();
-  const password = (req.body?.password || '').trim();
-
-  if (!email || !password) {
-    return res.status(400).json({ success: false, message: 'Email and password required' });
-  }
-
-  let found = serverCollaborators.get(`email:${email}`);
-  if (!found) {
-    for (const c of serverCollaborators.values()) {
-      if (c.email?.toLowerCase() === email) {
-        found = c;
-        break;
-      }
-    }
-  }
-
-  if (!found) {
-    return res.status(401).json({ success: false, message: 'Invalid administrator email or password.' });
-  }
-
-  if (found.status === 'REVOKED') {
-    return res.status(403).json({ success: false, message: 'This administrative account has been revoked.' });
-  }
-
-  // Check password or master key
-  let passwordMatches = false;
-  if (found.password) {
-    passwordMatches =
-      found.password === password ||
-      (found.engineeringMasterKey && found.engineeringMasterKey.trim() === password);
-  } else {
-    // Adopt and lock in the password entered by the administrator
-    found.password = password;
-    found.passwordSet = true;
-    found.status = 'ACTIVE';
-    found.sessionTokenStatus = 'VALID';
-    saveServerCollaborators();
-    passwordMatches = true;
-  }
-
-  if (!passwordMatches) {
-    return res.status(401).json({ success: false, message: 'Invalid administrator email or password.' });
-  }
-
-  // Register in server memory for QuantumAdminGate
-  if (found.engineerId && found.engineeringMasterKey) {
-    registeredQuantumEngineers.set(found.engineerId.trim(), {
-      key: found.engineeringMasterKey.trim(),
-      name: found.fullName,
-      email: found.email,
-    });
-    registeredQuantumEngineers.set(found.engineerId.trim().toUpperCase(), {
-      key: found.engineeringMasterKey.trim(),
-      name: found.fullName,
-      email: found.email,
-    });
-  }
-
-  // Sync administrator profile to Supabase auth.users & public.users
-  syncCollaboratorToSupabase(found, password).catch(() => {});
-
-  const token = signToken({ sub: found.id || found.email, role: 'quantum_admin', name: found.fullName }, 12 * 3600);
-  return res.json({
-    success: true,
-    collaborator: found,
-    token,
-    message: 'Administrator authentication successful.',
-  });
-});
-
-// Endpoint: Send Collaborator Invite Email via SMTP or format client link
-app.post('/api/collaborators/send-invite-email', async (req, res) => {
-  try {
-    const {
-      recipientEmail,
-      recipientName = 'Collaborator',
-      role = 'Domain Admin',
-      domainScope = 'CLINICAL_OVERSIGHT',
-      invitationLink,
-      invitationToken,
-      expiresAt = new Date(Date.now() + 90 * 86400000).toISOString(),
-      grantedBy = 'Dr. Arthur Ssenabulya (Platform SysAdmin)',
-      permissionsList = [],
-      subject: customSubject,
-    } = req.body;
-
-    if (!recipientEmail || !recipientEmail.includes('@')) {
-      return res.status(400).json({ success: false, error: 'Valid recipientEmail is required' });
-    }
-
-    const effectiveInvitationLink = invitationLink || `http://localhost:${PORT}/#accept-invite?token=${invitationToken || 'INV-TOKEN'}`;
-    const subject = customSubject || `[ZenithRx Enterprise] Official Appointment: Delegated ${role} (${domainScope})`;
-
-    // Persist this collaborator on the server so ANY browser opening the link finds it immediately
-    const collabRecord = {
-      id: req.body.id || `COLLAB-${Date.now().toString().slice(-4)}`,
-      fullName: recipientName,
-      email: recipientEmail,
-      phone: req.body.phone || '',
-      role,
-      domainScope,
-      assignedTenants: req.body.assignedTenants || ['ALL'],
-      grantedBy,
-      grantedAt: req.body.grantedAt || new Date().toISOString(),
-      expiresAt,
-      status: 'INVITATION_PENDING',
-      sessionTokenStatus: 'PENDING_INVITE',
-      invitationToken: invitationToken || 'INV-TOKEN',
-      invitationSentAt: new Date().toISOString(),
-      permissions: req.body.permissions || {},
-    };
-    if (invitationToken) serverCollaborators.set(invitationToken, collabRecord);
-    serverCollaborators.set(collabRecord.id, collabRecord);
-    serverCollaborators.set(`email:${recipientEmail.toLowerCase()}`, collabRecord);
-    saveServerCollaborators();
-    syncCollaboratorToSupabase(collabRecord).catch(() => {});
-
-    const emailHtml = generateInviteEmailHtml({
-      recipientName,
-      recipientEmail,
-      role,
-      domainScope,
-      invitationLink: effectiveInvitationLink,
-      invitationToken: invitationToken || 'INV-SECURE',
-      expiresAt,
-      grantedBy,
-      permissionsList,
-    });
-
-    const emailText = generateInviteEmailText({
-      recipientName,
-      recipientEmail,
-      role,
-      domainScope,
-      invitationLink: effectiveInvitationLink,
-      invitationToken: invitationToken || 'INV-SECURE',
-      expiresAt,
-      grantedBy,
-      permissionsList,
-    });
-
-    const mailtoLink = `mailto:${recipientEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(emailText)}`;
-    const transporter = getMailTransporter();
-
-    if (!transporter) {
-      console.warn(`[Collaborator Email] SMTP credentials not found in .env. Invitation prepared for ${recipientEmail}.`);
-      return res.json({
-        success: true,
-        delivered: false,
-        deliveryMethod: 'PENDING_SMTP_CONFIG',
-        message: 'SMTP credentials (SMTP_USER, SMTP_PASS) are not yet configured in .env. The invitation is active and ready for 1-click dispatch via your mail client or clipboard.',
-        recipientEmail,
-        invitationLink: effectiveInvitationLink,
-        invitationToken,
-        mailtoLink,
-        subject,
-      });
-    }
-
-    const fromAddress = process.env.SMTP_FROM || `"${grantedBy}" <${process.env.SMTP_USER}>`;
-
-    const info = await transporter.sendMail({
-      from: fromAddress,
-      to: recipientEmail,
-      subject,
-      text: emailText,
-      html: emailHtml,
-    });
-
-    console.log(`[Collaborator Email] Successfully delivered invitation to ${recipientEmail} via SMTP (MessageId: ${info.messageId})`);
-
-    return res.json({
-      success: true,
-      delivered: true,
-      deliveryMethod: 'SMTP',
-      messageId: info.messageId,
-      recipientEmail,
-      invitationLink: effectiveInvitationLink,
-      invitationToken,
-      mailtoLink,
-      subject,
-    });
-  } catch (err: any) {
-    console.error('[Collaborator Email] SMTP dispatch error:', err);
-    const textFallback = req.body?.invitationLink || '';
-    const mailto = `mailto:${req.body?.recipientEmail}?subject=${encodeURIComponent('ZenithRx Appointment')}&body=${encodeURIComponent(textFallback)}`;
-    return res.json({
-      success: false,
-      delivered: false,
-      deliveryMethod: 'SMTP_FAILED',
-      error: err?.message || 'SMTP server connection rejected',
-      recipientEmail: req.body?.recipientEmail,
-      invitationLink: req.body?.invitationLink,
-      mailtoLink: mailto,
-    });
-  }
-});
-
-// ─── Outbound Quantum Networks Level-5 Root Credentials Dispatch ────────────
-function generateQuantumCredentialsEmailHtml(data: {
-  recipientName: string;
-  recipientEmail: string;
-  engineerId: string;
-  engineeringMasterKey: string;
-  role: string;
-  domainScope: string;
-  consoleUrl: string;
-  grantedBy: string;
-}): string {
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <title>Quantum Networks System Engineering Credentials</title>
-</head>
-<body style="margin: 0; padding: 0; background-color: #07101B; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #E2E8F0;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #07101B; padding: 35px 15px;">
-    <tr>
-      <td align="center">
-        <table width="600" cellpadding="0" cellspacing="0" style="background-color: #0C1829; border: 1px solid #1E293B; border-radius: 20px; overflow: hidden; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7); max-width: 600px; width: 100%;">
-          
-          <!-- Quantum Header -->
-          <tr>
-            <td style="background: linear-gradient(135deg, #07121F 0%, #0E2439 100%); padding: 30px; border-bottom: 1px solid #1E3A5F; text-align: left;">
-              <table width="100%" cellpadding="0" cellspacing="0">
-                <tr>
-                  <td>
-                    <span style="display: inline-block; padding: 4px 10px; background-color: rgba(6, 182, 212, 0.15); border: 1px solid rgba(6, 182, 212, 0.4); border-radius: 9999px; font-size: 10px; font-weight: 800; color: #38BDF8; text-transform: uppercase; letter-spacing: 1px;">
-                      QUANTUM NETWORKS LTD · LEVEL 5 ROOT
-                    </span>
-                    <h1 style="margin: 12px 0 4px 0; font-size: 22px; font-weight: 900; color: #FFFFFF; letter-spacing: -0.5px;">
-                      System Engineering Console Credentials
-                    </h1>
-                    <p style="margin: 0; font-size: 12px; color: #94A3B8;">
-                      Official Administrative Credentials Issued for <strong>${data.recipientName}</strong>
-                    </p>
-                  </td>
-                  <td align="right" valign="top" style="width: 80px;">
-                    <div style="background-color: #0369A1; color: #FFFFFF; font-size: 10px; font-family: monospace; font-weight: bold; padding: 5px 10px; border-radius: 8px; text-align: center;">
-                      ROOT_ADMIN
-                    </div>
-                  </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
-
-          <!-- Security Statement -->
-          <tr>
-            <td style="padding: 24px 30px 10px 30px;">
-              <div style="background-color: #0B1E33; border: 1px solid #164E63; border-radius: 12px; padding: 14px 18px;">
-                <p style="margin: 0 0 6px 0; font-size: 12px; font-weight: bold; color: #38BDF8;">
-                  Restricted to Authorized System Engineering Personnel
-                </p>
-                <p style="margin: 0; font-size: 11px; line-height: 1.5; color: #94A3B8;">
-                  Your password creation was successfully validated. Below are your unique Level-5 Root credentials generated via the <strong>256-Bit CSPRNG Quantum Entropy Engine</strong>. These credentials grant administrative authority to govern multi-tenant pharmacies, approvals, dispensing quotas, and collaborator privileges.
-                </p>
-              </div>
-            </td>
-          </tr>
-
-          <!-- Credentials Box -->
-          <tr>
-            <td style="padding: 15px 30px;">
-              <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #050B14; border: 1px solid #1E293B; border-radius: 14px; padding: 20px;">
-                
-                <!-- Credential 1: Engineer ID -->
-                <tr>
-                  <td style="padding-bottom: 16px;">
-                    <span style="font-size: 10px; font-weight: 800; color: #64748B; text-transform: uppercase; letter-spacing: 1px; display: block; margin-bottom: 6px;">
-                      QUANTUM NETWORKS ENGINEER ID
-                    </span>
-                    <div style="background-color: #0B1523; border: 1px solid #0EA5E9; border-radius: 10px; padding: 12px 16px; font-family: monospace; font-size: 16px; font-weight: 900; color: #38BDF8; letter-spacing: 1.5px;">
-                      ${data.engineerId}
-                    </div>
-                  </td>
-                </tr>
-
-                <!-- Credential 2: Master Authorization Key -->
-                <tr>
-                  <td style="padding-bottom: 8px;">
-                    <span style="font-size: 10px; font-weight: 800; color: #64748B; text-transform: uppercase; letter-spacing: 1px; display: block; margin-bottom: 6px;">
-                      ENGINEERING AUTHORIZATION MASTER KEY
-                    </span>
-                    <div style="background-color: #0B1523; border: 1px solid #10B981; border-radius: 10px; padding: 12px 16px; font-family: monospace; font-size: 14px; font-weight: 800; color: #34D399; letter-spacing: 1px; word-break: break-all;">
-                      ${data.engineeringMasterKey}
-                    </div>
-                  </td>
-                </tr>
-
-              </table>
-            </td>
-          </tr>
-
-          <!-- Call to Action -->
-          <tr>
-            <td style="padding: 15px 30px 25px 30px; text-align: center;">
-              <a href="${data.consoleUrl}" target="_blank" style="display: inline-block; background: linear-gradient(135deg, #0284C7 0%, #0369A1 100%); color: #FFFFFF; text-decoration: none; font-size: 13px; font-weight: 800; padding: 14px 32px; border-radius: 12px; box-shadow: 0 4px 14px rgba(2, 132, 199, 0.4); text-transform: uppercase; letter-spacing: 0.5px;">
-                Authenticate in System Engineering Console &rarr;
-              </a>
-              <p style="margin: 14px 0 0 0; font-size: 11px; color: #64748B;">
-                Direct Console URL: <span style="font-family: monospace; color: #94A3B8;">${data.consoleUrl}</span>
-              </p>
-            </td>
-          </tr>
-
-          <!-- Footer Statutory Notice -->
-          <tr>
-            <td style="background-color: #060D17; border-top: 1px solid #1E293B; padding: 18px 30px; font-size: 10px; color: #64748B; line-height: 1.5; text-align: center;">
-              <strong>Confidentiality Notice:</strong> This electronic transmission contains restricted Level-5 Root administrative credentials issued under National Drug Authority (NDA) statutory oversight (§11.17). Unauthorized transmission or possession is strictly prohibited.
-            </td>
-          </tr>
-
-        </table>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
-}
-
-function generateQuantumCredentialsEmailText(data: {
-  recipientName: string;
-  recipientEmail: string;
-  engineerId: string;
-  engineeringMasterKey: string;
-  role: string;
-  domainScope: string;
-  consoleUrl: string;
-  grantedBy: string;
-}): string {
-  return `QUANTUM NETWORKS LTD · LEVEL 5 ROOT CLEARANCE
-SYSTEM ENGINEERING CONSOLE CREDENTIALS
-
-Recipient: ${data.recipientName} (${data.recipientEmail})
-Designated Role: ${data.role} (${data.domainScope})
-Granted By: ${data.grantedBy}
-
-Your administrative password creation was successfully validated. Below are your official Quantum Networks System Engineering Console credentials generated via 256-Bit CSPRNG Quantum Entropy:
-
-============================================================
-1. QUANTUM NETWORKS ENGINEER ID:
-   ${data.engineerId}
-
-2. ENGINEERING AUTHORIZATION MASTER KEY:
-   ${data.engineeringMasterKey}
-============================================================
-
-TO ENTER THE SYSTEM ENGINEERING CONSOLE:
-1. Open the console link in your browser:
-   ${data.consoleUrl}
-2. Enter your Engineer ID: ${data.engineerId}
-3. Enter your Master Authorization Key: ${data.engineeringMasterKey}
-4. Click "Authenticate as Quantum Systems Engineer" to access the Root Administrator Control Plane.
-
-National Drug Authority (NDA) Uganda Governance Standard §11.17.
-Confidential engineering dispatch by Quantum Networks Ltd.`;
-}
-
-// Endpoint: Send Quantum Engineering Console Credentials to Collaborator Email
-app.post('/api/collaborators/send-quantum-credentials', async (req, res) => {
-  try {
-    const {
-      recipientEmail,
-      recipientName = 'System Administrator',
-      engineerId,
-      engineeringMasterKey,
-      role = 'Super Admin',
-      domainScope = 'FULL_PLATFORM',
-      grantedBy = 'Platform Administrator',
-      consoleUrl: rawConsoleUrl,
-    } = req.body;
-
-    if (!recipientEmail || !engineerId || !engineeringMasterKey) {
-      return res.status(400).json({ success: false, error: 'recipientEmail, engineerId, and engineeringMasterKey are required' });
-    }
-
-    registeredQuantumEngineers.set(engineerId.trim(), {
-      key: engineeringMasterKey.trim(),
-      name: recipientName,
-      email: recipientEmail,
-    });
-    registeredQuantumEngineers.set(engineerId.trim().toUpperCase(), {
-      key: engineeringMasterKey.trim(),
-      name: recipientName,
-      email: recipientEmail,
-    });
-
-    // Update persistent collaborator record on server
-    const existingCollab =
-      serverCollaborators.get(engineerId) ||
-      serverCollaborators.get(`email:${recipientEmail.toLowerCase()}`);
-    if (existingCollab) {
-      existingCollab.status = 'ACTIVE';
-      existingCollab.sessionTokenStatus = 'VALID';
-      existingCollab.engineerId = engineerId.trim();
-      existingCollab.engineeringMasterKey = engineeringMasterKey.trim();
-      existingCollab.quantumCredentialsGeneratedAt = new Date().toISOString();
-      saveServerCollaborators();
-    }
-
-    const origin = req.headers.origin || `http://localhost:${PORT}`;
-    const consoleUrl = rawConsoleUrl || `${origin}/#admin`;
-    const subject = `[RESTRICTED] Quantum Networks System Engineering Credentials — Level 5 Root Access Issued (${engineerId})`;
-
-    const emailHtml = generateQuantumCredentialsEmailHtml({
-      recipientName,
-      recipientEmail,
-      engineerId,
-      engineeringMasterKey,
-      role,
-      domainScope,
-      consoleUrl,
-      grantedBy,
-    });
-
-    const emailText = generateQuantumCredentialsEmailText({
-      recipientName,
-      recipientEmail,
-      engineerId,
-      engineeringMasterKey,
-      role,
-      domainScope,
-      consoleUrl,
-      grantedBy,
-    });
-
-    const mailtoLink = `mailto:${recipientEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(emailText)}`;
-    const transporter = getMailTransporter();
-
-    if (!transporter) {
-      console.warn(`[Quantum Credentials Email] SMTP not configured in .env. Credentials registered in server memory for ${recipientEmail} (${engineerId}).`);
-      return res.json({
-        success: true,
-        delivered: false,
-        deliveryMethod: 'PENDING_SMTP_CONFIG',
-        message: 'Quantum credentials registered in server memory and ready for 1-click mail client dispatch.',
-        recipientEmail,
-        engineerId,
-        engineeringMasterKey,
-        consoleUrl,
-        mailtoLink,
-        subject,
-      });
-    }
-
-    const fromAddress = process.env.SMTP_FROM || `"${grantedBy}" <${process.env.SMTP_USER}>`;
-
-    const info = await transporter.sendMail({
-      from: fromAddress,
-      to: recipientEmail,
-      subject,
-      text: emailText,
-      html: emailHtml,
-    });
-
-    console.log(`[Quantum Credentials Email] Successfully delivered credentials to ${recipientEmail} via SMTP (MessageId: ${info.messageId})`);
-
-    return res.json({
-      success: true,
-      delivered: true,
-      deliveryMethod: 'SMTP',
-      messageId: info.messageId,
-      recipientEmail,
-      engineerId,
-      engineeringMasterKey,
-      consoleUrl,
-      mailtoLink,
-      subject,
-    });
-  } catch (err: any) {
-    console.error('[Quantum Credentials Email] SMTP dispatch error:', err);
-    return res.json({
-      success: false,
-      delivered: false,
-      deliveryMethod: 'SMTP_FAILED',
-      error: err?.message || 'SMTP delivery failed',
-    });
-  }
-});
-
-// AI Endpoint: Parse Prescription (OCR / Image or Text Analysis)
 app.post('/api/ai/parse-prescription', async (req, res) => {
   try {
     const { imageBase64, textContent } = req.body;
@@ -1233,7 +321,7 @@ Return JSON with patient info (name, age, gender, phone), doctor info (name, lic
     const parsedData = JSON.parse(jsonText);
     return res.json({ success: true, data: parsedData });
   } catch (error: any) {
-    console.error('Prescription parsing error:', error);
+    console.error(JSON.stringify({event:'server_operation_failed'}));
     return res.status(500).json({ error: error.message || 'Failed to parse prescription' });
   }
 });
@@ -1292,7 +380,7 @@ Evaluate:
     const jsonText = response.text || '{}';
     return res.json({ success: true, analysis: JSON.parse(jsonText) });
   } catch (err: any) {
-    console.error('Drug check error:', err);
+    console.error(JSON.stringify({event:'server_operation_failed'}));
     return res.status(500).json({ error: err.message });
   }
 });
@@ -1327,15 +415,17 @@ Format the response as plain text (minimal markdown) with the following sections
     const text = response.text || '';
     return res.json({ success: true, counselingText: text });
   } catch (err: any) {
-    console.error('Counseling error:', err);
+    console.error(JSON.stringify({event:'server_operation_failed'}));
     return res.status(500).json({ error: err.message });
   }
 });
 
 // AI Endpoint: Quantum RxAI Patient Copilot (Triage, Medication Q&A, What to do when stuck)
-app.post('/api/ai/patient-copilot', async (req, res) => {
+app.post('/api/ai/patient-copilot', requireAuth('patient'), async (req, res) => {
   try {
-    const { message, history = [], patientContext = {}, conversationId } = req.body;
+    const {message}=req.body;
+    if(req.body.consent!==true||typeof message!=='string'||message.length<1||message.length>2000)return res.status(400).json({error:'Consent and a message of 1-2000 characters are required.'});
+    const history:any[]=[];const patientContext:any={};
     const ai = getAIClient();
 
     if (!message) {
@@ -1346,7 +436,7 @@ app.post('/api/ai/patient-copilot', async (req, res) => {
       return res.status(503).json({
         fallback: true,
         reply: "I am currently in offline mode. For urgent clinical assistance or questions about your medicines, please speak directly to your licensed on-duty pharmacist via the Teleconsult tab or visit your nearest pharmacy branch.",
-        triageLevel: "ROUTINE",
+        triageLevel: "UNASSESSED",
         immediateAction: "Contact on-duty pharmacist directly.",
         suggestedQuickReplies: ["Book Pharmacist Teleconsult", "Find Nearest Pharmacy", "View Health Articles"]
       });
@@ -1416,546 +506,17 @@ Current Patient Message: "${message}"`;
 
     const parsed = JSON.parse(response.text || '{}');
 
-    // Optionally log into Supabase for clinical audit & continuity
-    const sb = getSupabaseAdmin();
-    if (sb && patientContext.patientId) {
-      try {
-        let convId = conversationId;
-        if (!convId) {
-          const { data: conv } = await sb.from('patient_ai_conversations').insert({
-            patient_id: patientContext.patientId,
-            session_title: message.slice(0, 50),
-            triage_status: parsed.triageLevel || 'ROUTINE',
-          }).select('id').single();
-          convId = conv?.id;
-        }
-
-        if (convId) {
-          await sb.from('patient_ai_messages').insert([
-            { conversation_id: convId, sender: 'patient', content: message },
-            { conversation_id: convId, sender: 'assistant', content: parsed.reply, triage_payload: parsed }
-          ]);
-        }
-      } catch (logErr) {
-        console.warn('[AI Log] Failed to persist AI message:', logErr);
-      }
-    }
-
+    parsed.advisoryOnly=true;parsed.disclaimer='AI-generated information, not a diagnosis or professional authorization. A licensed pharmacist must review medication decisions.';
     return res.json({ success: true, data: parsed });
   } catch (err: any) {
-    console.error('Patient copilot error:', err);
+    console.error(JSON.stringify({event:'server_operation_failed'}));
     return res.status(500).json({ error: err.message || 'Failed to generate AI response' });
   }
 });
 
 // ─── Master Medicines & High-Fidelity Medicine Cards API ──────────────────────
 
-// Master medicine seed list for instant zero-dependency backend serving & Supabase fallback
-const SEED_MASTER_MEDICINES = [
-  {
-    id: 'med-salb-inh-100',
-    brandName: 'Ventolin Evohaler 100mcg',
-    genericName: 'Salbutamol',
-    genericInnName: 'Salbutamol Sulfate',
-    category: 'Respiratory',
-    therapeuticClass: 'Short-Acting Beta-2 Adrenergic Agonist (SABA)',
-    ndaRegistrationNumber: 'NDA/MAL/0192/2018',
-    form: 'Inhaler',
-    dosageForm: 'Pressurized Metered Dose Inhaler (pMDI)',
-    strength: '100mcg / puff (200 actuations)',
-    route: 'Inhalation',
-    packageSize: '1 Inhaler Canister in Plastic Actuator with Blue Dust Cap (200 Doses)',
-    manufacturer: 'Glaxo Wellcome / GSK',
-    countryOfManufacture: 'UK',
-    prescriptionStatus: 'POM',
-    suggestedRetailPriceUgx: 25000,
-    averageWholesalePriceUgx: 18000,
-    standardDoseAdult: '1 to 2 inhalations (100-200mcg) every 4-6 hours for acute relief of bronchospasm.',
-    adultDosageInstruction: '1 to 2 inhalations (100-200mcg) every 4–6 hours for acute relief of bronchospasm.',
-    actuationsOrPackInfo: '100mcg / puff (200 actuations)',
-    imageUrl: '/medicines/ventolin_evohaler.jpg',
-    highlights: [
-      { icon: 'lungs', title: 'Rapid Relief', subtitle: 'for bronchospasm' },
-      { icon: 'clock', title: 'Long-Lasting', subtitle: 'up to 4–6 hours' },
-      { icon: 'shield', title: 'Trusted Brand', subtitle: 'GSK' },
-      { icon: 'device', title: 'Easy to Use', subtitle: 'Metered dose inhaler' },
-    ],
-    verifiedByNda: true,
-    isActive: true,
-  },
-  {
-    id: 'med-para-tab-500',
-    brandName: 'Panadol Extra 500mg',
-    genericName: 'Paracetamol',
-    genericInnName: 'Paracetamol (Acetaminophen)',
-    category: 'Analgesics & Antipyretics',
-    therapeuticClass: 'Aniline Derivative Analgesic / CNS Stimulant',
-    ndaRegistrationNumber: 'NDA/MAL/0411/2020',
-    form: 'Film-Coated Tablet',
-    dosageForm: 'Film-Coated Tablet',
-    strength: '500mg / 65mg',
-    route: 'Oral',
-    packageSize: 'Box of 100 Tablets (10x10 Blister Pack)',
-    manufacturer: 'GlaxoSmithKline (GSK)',
-    countryOfManufacture: 'Kenya',
-    prescriptionStatus: 'OTC',
-    suggestedRetailPriceUgx: 35000,
-    averageWholesalePriceUgx: 200,
-    standardDoseAdult: '1 to 2 tablets (500mg - 1000mg) every 4-6 hours as needed. Max 4000mg/24h.',
-    adultDosageInstruction: '1 to 2 tablets (500mg - 1000mg) every 4-6 hours as needed for pain & fever. Max 4000mg/24h.',
-    actuationsOrPackInfo: '500mg / 65mg (Box of 100 Tablets)',
-    imageUrl: '/medicines/panadol_extra.jpg',
-    highlights: [
-      { icon: 'zap', title: 'Rapid Relief', subtitle: 'Targeted extra strength' },
-      { icon: 'clock', title: 'Fast Acting', subtitle: 'Starts in 15–30 min' },
-      { icon: 'shield', title: 'Trusted Brand', subtitle: 'GSK' },
-      { icon: 'pill', title: 'Easy to Swallow', subtitle: 'Film-coated tablets' },
-    ],
-    verifiedByNda: true,
-    isActive: true,
-  },
-  {
-    id: 'med-amox-tab-625',
-    brandName: 'Augmentin 625mg',
-    genericName: 'Co-Amoxiclav',
-    genericInnName: 'Amoxicillin + Clavulanic Acid',
-    category: 'Antibiotics',
-    therapeuticClass: 'Beta-lactamase inhibitor combination',
-    ndaRegistrationNumber: 'NDA/MAL/0891/2021',
-    form: 'Film-Coated Tablet',
-    dosageForm: 'Oval Film-Coated Tablet',
-    strength: '625mg (500mg/125mg)',
-    route: 'Oral',
-    packageSize: 'Box of 14 Tablets (2x7 Foil Blister)',
-    manufacturer: 'SmithKline Beecham / GSK',
-    countryOfManufacture: 'UK',
-    prescriptionStatus: 'POM',
-    suggestedRetailPriceUgx: 35000,
-    averageWholesalePriceUgx: 2200,
-    standardDoseAdult: '1 tablet (625mg) every 12 hours (BD) or 1 tablet every 8 hours (TDS) for severe infections.',
-    adultDosageInstruction: '1 tablet (625mg) every 12 hours (BD) at start of meal for bacterial infections.',
-    actuationsOrPackInfo: '625mg (14 Film-Coated Tablets)',
-    imageUrl: '/medicines/augmentin_625.jpg',
-    highlights: [
-      { icon: 'shield', title: 'Broad Spectrum', subtitle: 'Pathogen eradication' },
-      { icon: 'zap', title: 'Potent Action', subtitle: 'Beta-lactamase resistant' },
-      { icon: 'shield', title: 'Trusted Brand', subtitle: 'GSK' },
-      { icon: 'pill', title: 'Protected Foil', subtitle: 'Desiccant moisture seal' },
-    ],
-    verifiedByNda: true,
-    isActive: true,
-  },
-  {
-    id: 'med-para-susp-120',
-    brandName: 'Calpol Infant Suspension 120mg/5ml',
-    genericName: 'Paracetamol',
-    genericInnName: 'Paracetamol (Acetaminophen)',
-    category: 'Analgesics & Antipyretics',
-    therapeuticClass: 'Aniline Derivative Pediatric Analgesic',
-    ndaRegistrationNumber: 'NDA/MAL/0198/2019',
-    form: 'Oral Suspension',
-    dosageForm: 'Oral Suspension (Strawberry Flavor)',
-    strength: '120mg / 5mL',
-    route: 'Oral',
-    packageSize: '100 mL Amber Glass Bottle with 5mL Double-Ended Syringe',
-    manufacturer: 'GlaxoSmithKline (GSK)',
-    countryOfManufacture: 'UK',
-    prescriptionStatus: 'OTC',
-    suggestedRetailPriceUgx: 12000,
-    averageWholesalePriceUgx: 8500,
-    standardDoseAdult: 'Use tablet formulation for adults.',
-    adultDosageInstruction: 'Pediatric formulation: 2.5mL to 10mL based on age/weight with included syringe.',
-    actuationsOrPackInfo: '120mg / 5mL (100 mL Bottle)',
-    imageUrl: '/medicines/calpol_suspension.jpg',
-    highlights: [
-      { icon: 'heart', title: 'Gentle on Tummy', subtitle: 'Pediatric formula' },
-      { icon: 'clock', title: 'Up to 6 Hours', subtitle: 'Fever & pain control' },
-      { icon: 'shield', title: 'Trusted Brand', subtitle: 'GSK / Calpol' },
-      { icon: 'device', title: 'Easy to Use', subtitle: 'Measuring syringe' },
-    ],
-    verifiedByNda: true,
-    isActive: true,
-  },
-  {
-    id: 'med-artem-tab-20-120',
-    brandName: 'Coartem 20/120mg Dispersible',
-    genericName: 'Artemether / Lumefantrine',
-    genericInnName: 'Artemether + Lumefantrine',
-    category: 'Antimalarials',
-    therapeuticClass: 'Artemisinin-based Combination Therapy (ACT)',
-    ndaRegistrationNumber: 'NDA/MAL/0710/2019',
-    form: 'Tablet',
-    dosageForm: 'Sweetened Dispersible Tablet',
-    strength: '20mg / 120mg',
-    route: 'Oral',
-    packageSize: 'Box of 24 Dispersible Tablets (4x6 Blister Pack for 25-35kg)',
-    manufacturer: 'Novartis Pharma AG / Cipla Quality Chemicals Uganda',
-    countryOfManufacture: 'Uganda',
-    prescriptionStatus: 'POM',
-    suggestedRetailPriceUgx: 22000,
-    averageWholesalePriceUgx: 14000,
-    standardDoseAdult: 'Standard 6-dose regimen over 3 days (1-4 tablets per dose based on body weight).',
-    adultDosageInstruction: 'Standard 6-dose regimen over 3 days (1-4 tablets per dose based on body weight).',
-    actuationsOrPackInfo: '20/120mg (24 Dispersible Tablets)',
-    imageUrl: '/medicines/coartem.jpg',
-    highlights: [
-      { icon: 'zap', title: 'Rapid Action', subtitle: 'Clears malaria parasites' },
-      { icon: 'clock', title: '3-Day Course', subtitle: 'Full 6-dose cure' },
-      { icon: 'shield', title: 'Gold Standard', subtitle: 'Novartis / CQCL' },
-      { icon: 'pill', title: 'Dispersible', subtitle: 'Cherry flavored' },
-    ],
-    verifiedByNda: true,
-    isActive: true,
-  },
-];
-
-// Query all master medicines with filter support
-app.get('/api/medicines', async (req, res) => {
-  try {
-    const { search, category, limit } = req.query;
-    const sb = getSupabaseAdmin();
-
-    let medicines = [...SEED_MASTER_MEDICINES];
-
-    if (sb) {
-      try {
-        let query = sb.from('master_medicines_v2').select('*');
-        if (category && typeof category === 'string' && category.toLowerCase() !== 'all') {
-          query = query.ilike('therapeutic_category', `%${category}%`);
-        }
-        if (search && typeof search === 'string') {
-          query = query.or(`brand_name.ilike.%${search}%,generic_name.ilike.%${search}%,generic_inn_name.ilike.%${search}%`);
-        }
-        if (limit) {
-          query = query.limit(Number(limit));
-        }
-
-        const { data, error } = await query;
-        if (!error && data && data.length > 0) {
-          medicines = data.map((d: any) => ({
-            id: d.id,
-            brandName: d.brand_name,
-            genericName: d.generic_name || d.generic_inn_name,
-            genericInnName: d.generic_inn_name,
-            category: d.therapeutic_category,
-            therapeuticClass: d.therapeutic_class || d.therapeutic_category || 'General Therapeutic',
-            ndaRegistrationNumber: d.nda_registration_number,
-            form: d.dosage_form || d.form,
-            dosageForm: d.dosage_form || d.form || 'Standard Unit',
-            strength: d.strength,
-            route: d.route_of_administration,
-            packageSize: d.package_size,
-            manufacturer: d.manufacturer_name,
-            countryOfManufacture: d.country_of_manufacture,
-            prescriptionStatus: d.prescription_status?.toUpperCase() || 'POM',
-            suggestedRetailPriceUgx: Number(d.suggested_retail_price_ugx) || 25000,
-            averageWholesalePriceUgx: Number(d.average_wholesale_price_ugx) || 15000,
-            standardDoseAdult: d.adult_standard_dose,
-            adultDosageInstruction: d.adult_dosage_instruction || d.adult_standard_dose,
-            actuationsOrPackInfo: d.actuations_or_pack_info || d.strength,
-            imageUrl: d.image_url || '/medicines/ventolin_evohaler.jpg',
-            highlights: d.highlights || [],
-            verifiedByNda: d.is_nda_verified ?? true,
-            isActive: d.status === 'active',
-          }));
-        }
-      } catch (sbErr) {
-        console.warn('[DB] Supabase query fallback to in-memory catalogue:', sbErr);
-      }
-    }
-
-    // Filter in-memory if Supabase was bypassed or fallback
-    let filtered = medicines;
-    if (search && typeof search === 'string') {
-      const q = search.toLowerCase();
-      filtered = filtered.filter(
-        (m) =>
-          m.brandName.toLowerCase().includes(q) ||
-          m.genericName.toLowerCase().includes(q) ||
-          m.category.toLowerCase().includes(q)
-      );
-    }
-    if (category && typeof category === 'string' && category.toLowerCase() !== 'all') {
-      filtered = filtered.filter((m) => m.category.toLowerCase().includes(category.toLowerCase()));
-    }
-
-    return res.json({ success: true, count: filtered.length, data: filtered });
-  } catch (err: any) {
-    console.error('[API] /api/medicines error:', err);
-    return res.status(500).json({ error: err.message || 'Failed to fetch medicines' });
-  }
-});
-
-// Single medicine endpoint
-app.get('/api/medicines/:id', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const sb = getSupabaseAdmin();
-
-    if (sb) {
-      try {
-        const { data, error } = await sb.from('master_medicines_v2').select('*').eq('id', id).single();
-        if (!error && data) {
-          return res.json({
-            success: true,
-            data: {
-              id: data.id,
-              brandName: data.brand_name,
-              genericName: data.generic_name || data.generic_inn_name,
-              category: data.therapeutic_category,
-              ndaRegistrationNumber: data.nda_registration_number,
-              form: data.dosage_form || data.form,
-              strength: data.strength,
-              route: data.route_of_administration,
-              packageSize: data.package_size,
-              manufacturer: data.manufacturer_name,
-              suggestedRetailPriceUgx: Number(data.suggested_retail_price_ugx) || 25000,
-              standardDoseAdult: data.adult_standard_dose,
-              adultDosageInstruction: data.adult_dosage_instruction || data.adult_standard_dose,
-              actuationsOrPackInfo: data.actuations_or_pack_info || data.strength,
-              imageUrl: data.image_url || '/medicines/ventolin_evohaler.jpg',
-              highlights: data.highlights || [],
-              verifiedByNda: data.is_nda_verified ?? true,
-            },
-          });
-        }
-      } catch (err) {
-        // Fallback
-      }
-    }
-
-    const item = SEED_MASTER_MEDICINES.find((m) => m.id === id || m.brandName.toLowerCase().includes(id.toLowerCase()));
-    if (!item) {
-      return res.status(404).json({ error: 'Medicine not found' });
-    }
-    return res.json({ success: true, data: item });
-  } catch (err: any) {
-    return res.status(500).json({ error: err.message });
-  }
-});
-
-// Live branch availability for a specific medicine
-app.get('/api/medicines/:id/branches', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const med = SEED_MASTER_MEDICINES.find((m) => m.id === id || m.brandName.toLowerCase().includes(id.toLowerCase())) || SEED_MASTER_MEDICINES[0];
-
-    const branches = [
-      {
-        pharmacyId: 'pharma-001',
-        pharmacyName: 'Kampala City Pharmacy',
-        district: 'Kampala Central',
-        address: 'Plot 14 Nakasero Road, Kampala',
-        distanceKm: 0.8,
-        stockUnits: 142,
-        unitPriceUgx: med.suggestedRetailPriceUgx,
-        status: 'In Stock',
-        canHold: true,
-        phone: '+256 700 000001',
-      },
-      {
-        pharmacyId: 'pharma-002',
-        pharmacyName: 'Entebbe Airport Gateway Pharmacy',
-        district: 'Wakiso / Entebbe',
-        address: 'Portal Road Commercial Complex, Entebbe',
-        distanceKm: 34.2,
-        stockUnits: 48,
-        unitPriceUgx: med.suggestedRetailPriceUgx,
-        status: 'In Stock',
-        canHold: true,
-        phone: '+256 700 000002',
-      },
-      {
-        pharmacyId: 'pharma-003',
-        pharmacyName: 'Jinja Nile Crest Pharmacy',
-        district: 'Jinja',
-        address: 'Main Street, Jinja City',
-        distanceKm: 81.5,
-        stockUnits: 25,
-        unitPriceUgx: med.suggestedRetailPriceUgx,
-        status: 'In Stock',
-        canHold: true,
-        phone: '+256 700 000003',
-      },
-      {
-        pharmacyId: 'pharma-004',
-        pharmacyName: 'Mbarara High Street Chemist',
-        district: 'Mbarara',
-        address: 'High Street Commercial Center, Mbarara',
-        distanceKm: 268.0,
-        stockUnits: 64,
-        unitPriceUgx: med.suggestedRetailPriceUgx,
-        status: 'In Stock',
-        canHold: true,
-        phone: '+256 700 000004',
-      },
-    ];
-
-    return res.json({ success: true, medicine: med.brandName, branches });
-  } catch (err: any) {
-    return res.status(500).json({ error: err.message });
-  }
-});
-
-// ─── Patient Portal REST Endpoints ───────────────────────────────────────────
-
-// Create new patient order from PWA
-app.post('/api/patient/orders', async (req, res) => {
-  try {
-    const { pharmacyId, items, deliveryAddress, paymentMethod, totalUgx } = req.body;
-    const patientId = resolvePatientId(req, req.body.patientId);
-    const sb = getSupabaseAdmin();
-
-    const orderNumber = `ORD-UG-${Date.now().toString().slice(-6)}`;
-
-    if (sb) {
-      const { data: order, error: orderErr } = await sb.from('patient_orders').insert({
-        order_number: orderNumber,
-        patient_id: patientId || null,
-        pharmacy_id: pharmacyId || '00000000-0000-0000-0000-000000000001',
-        total_amount_ugx: Number(totalUgx),
-        payment_status: 'Paid',
-        payment_method: paymentMethod || 'MTN_MOMO',
-        fulfillment_status: 'Processing',
-        delivery_type: 'Delivery',
-        delivery_address: deliveryAddress || 'Kampala, Uganda',
-        rider_name: 'Bodawerk Express (Rider: Kateregga D.)',
-        rider_phone: '+256 704 881920',
-        estimated_delivery_at: new Date(Date.now() + 45 * 60 * 1000).toISOString(),
-      }).select().single();
-
-      if (orderErr) {
-        console.error('Order creation error:', orderErr);
-        return res.status(400).json({ error: orderErr.message });
-      }
-
-      if (items && Array.isArray(items)) {
-        const orderItems = items.map((it: any) => ({
-          order_id: order.id,
-          drug_id: it.drugId || null,
-          drug_name: it.drugName,
-          dosage: it.dosage || 'Standard',
-          quantity: it.quantity,
-          unit_price_ugx: it.unitPriceUgx,
-          total_ugx: it.quantity * it.unitPriceUgx,
-        }));
-        await sb.from('patient_order_items').insert(orderItems);
-      }
-
-      return res.json({ success: true, order });
-    }
-
-    // Memory fallback if Supabase not connected
-    return res.json({
-      success: true,
-      order: {
-        id: crypto.randomUUID(),
-        order_number: orderNumber,
-        total_amount_ugx: totalUgx,
-        payment_status: 'Paid',
-        fulfillment_status: 'Processing',
-        rider_name: 'Bodawerk Express (Rider: Kateregga D.)',
-        estimated_delivery_at: '45 mins',
-      }
-    });
-  } catch (err: any) {
-    return res.status(500).json({ error: err.message });
-  }
-});
-
-// Fetch patient orders
-app.get('/api/patient/orders/:patientId', async (req, res) => {
-  try {
-    const patientId = resolvePatientId(req, req.params.patientId);
-    if (req.auth!.role === 'patient' && req.params.patientId !== req.auth!.sub) {
-      return res.status(403).json({ error: 'You can only view your own orders' });
-    }
-    const sb = getSupabaseAdmin();
-
-    if (sb) {
-      const { data, error } = await sb
-        .from('patient_orders')
-        .select(`*, patient_order_items(*)`)
-        .eq('patient_id', patientId)
-        .order('created_at', { ascending: false });
-
-      if (error) return res.status(400).json({ error: error.message });
-      return res.json({ success: true, data });
-    }
-
-    return res.json({ success: true, data: [] });
-  } catch (err: any) {
-    return res.status(500).json({ error: err.message });
-  }
-});
-
-// Book Pharmacist Teleconsultation
-app.post('/api/patient/teleconsult/book', async (req, res) => {
-  try {
-    const { pharmacyId, chiefComplaint, urgency, scheduledAt } = req.body;
-    const patientId = resolvePatientId(req, req.body.patientId);
-    const sb = getSupabaseAdmin();
-
-    const meetingLink = `https://meet.zenithrx.ug/room-${crypto.randomBytes(4).toString('hex')}`;
-
-    if (sb) {
-      const { data, error } = await sb.from('teleconsultations').insert({
-        patient_id: patientId || null,
-        pharmacy_id: pharmacyId || '00000000-0000-0000-0000-000000000001',
-        chief_complaint: chiefComplaint,
-        urgency: urgency || 'Routine',
-        scheduled_at: scheduledAt || new Date().toISOString(),
-        meeting_link: meetingLink,
-        status: 'Scheduled',
-      }).select().single();
-
-      if (error) return res.status(400).json({ error: error.message });
-      return res.json({ success: true, data });
-    }
-
-    return res.json({
-      success: true,
-      data: {
-        id: crypto.randomUUID(),
-        meeting_link: meetingLink,
-        status: 'Scheduled',
-        scheduled_at: scheduledAt || new Date().toISOString()
-      }
-    });
-  } catch (err: any) {
-    return res.status(500).json({ error: err.message });
-  }
-});
-
-// Log Medication Dose
-app.post('/api/patient/adherence/log-dose', async (req, res) => {
-  try {
-    const { scheduleId, status, notes } = req.body;
-    const patientId = resolvePatientId(req, req.body.patientId);
-    const sb = getSupabaseAdmin();
-
-    if (sb) {
-      const { data, error } = await sb.from('adherence_logs').insert({
-        schedule_id: scheduleId,
-        patient_id: patientId,
-        scheduled_time: new Date().toISOString(),
-        status: status || 'TAKEN',
-        notes: notes || null
-      }).select().single();
-
-      if (error) return res.status(400).json({ error: error.message });
-      return res.json({ success: true, data });
-    }
-
-    return res.json({ success: true, logged: true });
-  } catch (err: any) {
-    return res.status(500).json({ error: err.message });
-  }
-});
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Cloudflare R2 File Storage API
-// ─────────────────────────────────────────────────────────────────────────────
+registerPatientDataRoutes(app,getSupabaseAdmin);
 
 /**
  * POST /api/files/upload-url
@@ -1975,9 +536,21 @@ app.post('/api/files/upload-url', async (req, res) => {
       fileName, mimeType, fileSizeBytes,
       retentionClass = 'general',
       referenceType, referenceId,
-      tenantId, uploadedBy,
+      tenantId: requestedTenantId,
     } = req.body;
 
+    if (!sb) return res.status(503).json({error:'File metadata storage unavailable'});
+    const patientUpload=req.auth!.role==='patient';
+    const tenantId = patientUpload ? requestedTenantId : req.auth!.tenantId;
+    const uploadedBy = patientUpload ? null : req.auth!.sub;
+    if (!tenantId || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(tenantId) || (!patientUpload && requestedTenantId && requestedTenantId !== tenantId)) return res.status(403).json({error:'Tenant access denied'});
+    if(patientUpload && (!['image/jpeg','image/png','application/pdf'].includes(mimeType)||!Number.isInteger(fileSizeBytes)||fileSizeBytes<1||fileSizeBytes>10485760))return res.status(400).json({error:'Upload a JPEG, PNG or PDF up to 10 MB.'});
+    if(patientUpload) {
+      const {data:tenant,error}=await sb.from('patient_portal_settings').select('tenant_id').eq('tenant_id',tenantId).eq('published',true).eq('accepting_requests',true).maybeSingle();
+      const {data:binding}=await sb.from('patient_subject_bindings').select('patient_id').eq('subject',req.auth!.sub).maybeSingle();
+      if(!binding)return res.status(409).json({error:'Patient identity requires reviewed migration'});
+      if(error || !tenant) return res.status(400).json({error:'Valid receiving pharmacy required'});
+    }
     if (!fileName || !mimeType || !fileSizeBytes || !tenantId) {
       return res.status(400).json({ error: 'fileName, mimeType, fileSizeBytes, and tenantId are required.' });
     }
@@ -1987,7 +560,7 @@ app.post('/api/files/upload-url', async (req, res) => {
     const ym = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
     const uuid = crypto.randomUUID();
     const safeFileName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
-    const r2Key = `${tenantId}/${retentionClass}/${ym}/${uuid}-${safeFileName}`;
+    const r2Key = patientUpload ? `patient/${req.auth!.sub}/${uuid}-${safeFileName}` : `${tenantId}/${retentionClass}/${ym}/${uuid}-${safeFileName}`;
 
     // Create signed PUT URL (expires in 15 minutes)
     const command = new PutObjectCommand({
@@ -2022,13 +595,13 @@ app.post('/api/files/upload-url', async (req, res) => {
         reference_id:    referenceId   ?? null,
       }).select('id').single();
 
-      if (dbErr) console.error('[R2] File pre-register error:', dbErr.message);
+      if (dbErr) return res.status(503).json({error:'Could not register file ownership'});
       else fileId = fileRecord?.id ?? uuid;
     }
 
     return res.json({ uploadUrl, fileId, r2Key });
   } catch (err: any) {
-    console.error('[R2] upload-url error:', err);
+    console.error(JSON.stringify({event:'server_operation_failed'}));
     return res.status(500).json({ error: err.message });
   }
 });
@@ -2045,29 +618,31 @@ app.post('/api/files/upload-complete', async (req, res) => {
 
     if (!fileId) return res.status(400).json({ error: 'fileId is required.' });
 
-    let downloadUrl = '';
-    if (sb) {
-      const { data: file, error } = await sb
-        .from('files')
-        .update({ status: 'active' })
-        .eq('id', fileId)
-        .select('r2_key, tenant_id')
-        .single();
-
-      if (error) return res.status(404).json({ error: 'File record not found.' });
-
-      // Build a signed download URL (expires in 1 hour)
-      const r2 = getR2Client();
-      if (r2 && file) {
-        const getCmd = new GetObjectCommand({ Bucket: R2_BUCKET, Key: file.r2_key });
-        downloadUrl = await getSignedUrl(r2, getCmd, { expiresIn: 3600 });
-      }
+    if (!sb) return res.status(503).json({error:'File metadata storage unavailable'});
+    const r2=getR2Client();if(!r2)return res.status(503).json({error:'File storage unavailable'});
+    let lookup=sb.from('files').select('*').eq('id',fileId);
+    lookup=req.auth!.role==='patient'?lookup.like('r2_key',`patient/${req.auth!.sub}/%`):lookup.eq('tenant_id',req.auth!.tenantId!).eq('uploaded_by',req.auth!.sub);
+    const {data:file,error}=await lookup.single();if(error||!file)return res.status(404).json({error:'File not found'});
+    if(file.status!=='pending'&&file.status!=='active')return res.status(409).json({error:'File is not available for confirmation'});
+    if(file.status==='active')return res.json({success:true,fileId});
+    const originalKey=file.r2_key;
+    const head=await r2.send(new HeadObjectCommand({Bucket:R2_BUCKET,Key:originalKey}));
+    if(Number(head.ContentLength)!==Number(file.size_bytes)||head.ContentType!==file.mime_type)return res.status(409).json({error:'Uploaded file does not match the registered size and type'});
+    if(req.auth!.role==='patient'){
+      if(!head.ETag)return res.status(503).json({error:'Storage integrity evidence unavailable'});
+      const confirmedKey=`patient/${req.auth!.sub}/confirmed-${crypto.randomUUID()}`;
+      await r2.send(new CopyObjectCommand({Bucket:R2_BUCKET,Key:confirmedKey,CopySource:`${R2_BUCKET}/${originalKey.split('/').map(encodeURIComponent).join('/')}`,CopySourceIfMatch:head.ETag}));
+      file.r2_key=confirmedKey;
+      const object=await r2.send(new GetObjectCommand({Bucket:R2_BUCKET,Key:file.r2_key,Range:'bytes=0-7'}));const bytes=Buffer.from(await object.Body!.transformToByteArray());
+      const valid=file.mime_type==='application/pdf'?bytes.subarray(0,5).toString()==='%PDF-':file.mime_type==='image/png'?bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):file.mime_type==='image/jpeg'&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255;
+      if(!valid)return res.status(400).json({error:'File content does not match its declared type'});
     }
-
+    const {error:write}=await sb.from('files').update({status:'active',r2_key:file.r2_key}).eq('id',file.id).eq('status','pending').eq('r2_key',originalKey).select('id').single();if(write)return res.status(503).json({error:'Upload confirmation could not be stored'});
+    const downloadUrl=await getSignedUrl(r2,new GetObjectCommand({Bucket:R2_BUCKET,Key:file.r2_key,ResponseContentDisposition:'attachment'}),{expiresIn:300});
     return res.json({ success: true, fileId, downloadUrl });
   } catch (err: any) {
-    console.error('[R2] upload-complete error:', err);
-    return res.status(500).json({ error: err.message });
+    console.error(JSON.stringify({event:'server_operation_failed'}));
+    return res.status(503).json({error:'Upload could not be confirmed. Retry or contact the pharmacy.'});
   }
 });
 
@@ -2088,20 +663,27 @@ app.post('/api/files/download-url', async (req, res) => {
     // Fetch r2_key from DB
     let r2Key = '';
     if (sb) {
-      const { data, error } = await sb.from('files').select('r2_key, status').eq('id', fileId).single();
+      let query=sb.from('files').select('r2_key, status').eq('id', fileId);
+      query=req.auth!.role==='patient'?query.like('r2_key',`patient/${req.auth!.sub}/%`):query.eq('tenant_id',req.auth!.tenantId!);
+      const {data,error}=await query.single();
       if (error || !data) return res.status(404).json({ error: 'File not found.' });
-      if (data.status === 'deleted') return res.status(410).json({ error: 'File has been deleted.' });
+      if (data.status !== 'active') return res.status(410).json({ error: 'File has been deleted.' });
+      if(req.auth!.role==='staff'&&data.r2_key.startsWith('patient/')){
+        if(!['Pharmacy Owner','Supervising Pharmacist'].includes(req.auth!.rankRole||''))return res.status(403).json({error:'Clinical review access required'});
+        const {data:credential,error:credentialError}=await sb.from('clinical_authorizations').select('user_id').eq('tenant_id',req.auth!.tenantId!).eq('user_id',req.auth!.sub).eq('status','active').gte('expires_on',new Date().toISOString().slice(0,10)).maybeSingle();
+        if(credentialError||!credential)return res.status(403).json({error:'Reviewed active clinical credential required'});
+      }
       r2Key = data.r2_key;
     } else {
       return res.status(503).json({ error: 'Supabase not configured — cannot resolve fileId to R2 key.' });
     }
 
-    const getCmd = new GetObjectCommand({ Bucket: R2_BUCKET, Key: r2Key });
-    const url = await getSignedUrl(r2, getCmd, { expiresIn: expiresInSeconds });
+    const getCmd = new GetObjectCommand({ Bucket: R2_BUCKET, Key: r2Key,ResponseContentDisposition:'attachment' });
+    const url = await getSignedUrl(r2, getCmd, { expiresIn: Math.min(300,Math.max(30,Number(expiresInSeconds)||300)) });
 
-    return res.json({ url, expiresInSeconds });
+    return res.json({ url, expiresInSeconds:Math.min(300,Math.max(30,Number(expiresInSeconds)||300)) });
   } catch (err: any) {
-    console.error('[R2] download-url error:', err);
+    console.error(JSON.stringify({event:'server_operation_failed'}));
     return res.status(500).json({ error: err.message });
   }
 });
@@ -2131,140 +713,17 @@ Explain:
 
     return res.json({ success: true, counselingText: response.text });
   } catch (err: any) {
-    console.error('Counseling error:', err);
+    console.error(JSON.stringify({event:'server_operation_failed'}));
     return res.status(500).json({ error: err.message });
   }
 });
 
 // ─── Payment Gateway (Flutterwave) Subsystem ─────────────────────────────────
 
-app.post('/api/payments/initiate', async (req, res) => {
-  try {
-    const {
-      gateway,
-      phoneNumber,
-      amountUgx,
-      tierId,
-      tierName,
-      payerName,
-      payerEmail,
-      userId
-    } = req.body;
-
-    if (!gateway || !amountUgx || !tierId || !payerEmail) {
-      return res.status(400).json({ error: 'Missing required payment parameters (gateway, amountUgx, tierId, payerEmail)' });
-    }
-
-    const txRef = `ZR-${Date.now().toString().slice(-8)}-${crypto.randomBytes(4).toString('hex')}`;
-    const flutterwaveSecret = process.env.FLUTTERWAVE_SECRET_KEY;
-
-    if (!flutterwaveSecret) {
-      return res.status(503).json({ error: 'Flutterwave secret key is missing in server environment.' });
-    }
-
-    // Insert into our pending DB state
-    const sb = getSupabaseAdmin();
-    if (sb) {
-      await sb.from('subscription_payments').insert({
-        user_id: userId || null,
-        order_id: tierId,
-        provider: 'flutterwave',
-        transaction_reference: txRef,
-        amount: Number(amountUgx),
-        currency: 'UGX',
-        payment_method: gateway,
-        mobile_network: gateway === 'MTN_MOMO' ? 'MTN' : (gateway === 'AIRTEL_MONEY' ? 'AIRTEL' : null),
-        phone_number: phoneNumber,
-        status: 'PENDING'
-      });
-    }
-
-    if (gateway === 'MTN_MOMO' || gateway === 'AIRTEL_MONEY') {
-      const network = gateway === 'MTN_MOMO' ? 'MTN' : 'AIRTEL';
-      
-      const payload = {
-        tx_ref: txRef,
-        amount: Number(amountUgx),
-        currency: 'UGX',
-        network: network,
-        email: payerEmail,
-        phone_number: phoneNumber,
-        fullname: payerName || 'Subscriber',
-        redirect_url: `${process.env.APP_URL || 'http://localhost:3000'}/subscription/callback`
-      };
-
-      const flwRes = await fetch('https://api.flutterwave.com/v3/charges?type=mobile_money_uganda', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${flutterwaveSecret}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(payload)
-      });
-      
-      const data = await flwRes.json();
-      
-      if (data.status === 'success') {
-        return res.json({
-          success: true,
-          referenceId: txRef,
-          gateway,
-          status: 'PENDING_USER_PIN',
-          message: `Please check your phone (${phoneNumber}) to enter your ${network} PIN.`,
-          meta: data.meta
-        });
-      } else {
-        return res.status(400).json({ error: data.message || 'Payment initiation failed' });
-      }
-    } else if (gateway === 'CARD_VISA_MC') {
-      // Use Standard Checkout for Cards
-      const payload = {
-        tx_ref: txRef,
-        amount: Number(amountUgx),
-        currency: 'UGX',
-        redirect_url: `${process.env.APP_URL || 'http://localhost:3000'}`,
-        customer: {
-          email: payerEmail,
-          phonenumber: phoneNumber || '',
-          name: payerName || 'Subscriber'
-        },
-        customizations: {
-          title: 'ZenithRx Subscription',
-          description: `Payment for ${tierName} plan`,
-          logo: 'https://cdn.iconscout.com/icon/premium/png-256-thumb/pharmacy-1-105156.png'
-        }
-      };
-
-      const flwRes = await fetch('https://api.flutterwave.com/v3/payments', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${flutterwaveSecret}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(payload)
-      });
-      
-      const data = await flwRes.json();
-      
-      if (data.status === 'success') {
-        return res.json({
-          success: true,
-          referenceId: txRef,
-          gateway,
-          status: 'REDIRECT_REQUIRED',
-          checkoutUrl: data.data.link
-        });
-      } else {
-        return res.status(400).json({ error: data.message || 'Payment initiation failed' });
-      }
-    } else {
-      return res.status(400).json({ error: 'Unsupported gateway' });
-    }
-  } catch (err: any) {
-    console.error('Payment initiation error:', err);
-    return res.status(500).json({ error: err.message });
-  }
-});
+registerPosPaymentRoutes(app,getSupabaseAdmin);
+// Legacy subscription charging accepted client-authored amounts and did not durably claim requests.
+// Keep it explicitly unavailable until approved billing quotes are integrated; never simulate success.
+app.post('/api/payments/initiate',(_req,res)=>res.status(503).json({error:'Legacy subscription checkout is unavailable. Use an approved billing process; no charge was initiated.'}));
 
 /**
  * Poll Payment Status
@@ -2278,6 +737,7 @@ app.get('/api/payments/status/:referenceId', async (req, res) => {
     .from('subscription_payments')
     .select('*')
     .eq('transaction_reference', referenceId)
+    .eq('user_id', req.auth!.sub)
     .single();
 
   if (error || !data) {
@@ -2296,60 +756,25 @@ app.get('/api/payments/status/:referenceId', async (req, res) => {
 /**
  * Webhook Callback Receiver (Flutterwave)
  */
-app.post('/api/payments/webhook/flutterwave', async (req, res) => {
-  const secretHash = process.env.FLUTTERWAVE_WEBHOOK_SECRET;
-  const signature = req.headers['verif-hash'];
-
-  if (!signature || signature !== secretHash) {
-    return res.status(401).json({ error: 'Invalid signature' });
-  }
-
-  const payload = req.body;
-  console.log(`[Webhook] Received payment notification from Flutterwave:`, payload);
-
-  const sb = getSupabaseAdmin();
-  if (sb) {
-    await sb.from('payment_events').insert({
-      provider: 'flutterwave',
-      event_type: payload.event || 'charge.completed',
-      payload: payload
-    });
-
-    if (payload.data?.status === 'successful') {
-      const txRef = payload.data.tx_ref;
-      const amount = payload.data.amount;
-      
-      // Verify payment with Flutterwave API to ensure it wasn't spoofed
-      const flwRes = await fetch(`https://api.flutterwave.com/v3/transactions/${payload.data.id}/verify`, {
-        headers: {
-          'Authorization': `Bearer ${process.env.FLUTTERWAVE_SECRET_KEY}`
-        }
-      });
-      const verifyData = await flwRes.json();
-
-      if (verifyData.status === 'success' && 
-          verifyData.data.amount >= amount && 
-          verifyData.data.currency === 'UGX') {
-        
-        await sb.from('subscription_payments')
-          .update({ 
-            status: 'SUCCESSFUL',
-            provider_transaction_id: payload.data.id.toString(),
-            provider_response: payload
-          })
-          .eq('transaction_reference', txRef);
-          
-        console.log(`[Webhook] Payment ${txRef} verified and marked SUCCESSFUL`);
-      }
-    }
-  }
-
-  return res.json({ response: 'OK', acknowledged: true });
+app.post('/api/payments/webhook/flutterwave',async(req,res)=>{
+ const signature=req.headers['verif-hash'];const secret=process.env.FLUTTERWAVE_WEBHOOK_SECRET;
+ if(typeof signature!=='string'||!secret||Buffer.byteLength(signature)!==Buffer.byteLength(secret)||!crypto.timingSafeEqual(Buffer.from(signature),Buffer.from(secret)))return res.status(401).json({error:'Invalid signature'});
+ try{
+  const sb=getSupabaseAdmin();if(!sb||!process.env.FLUTTERWAVE_SECRET_KEY)throw new Error('Provider unavailable');
+  const id=String(req.body?.data?.id||'');if(!/^\d+$/.test(id))throw new Error('Invalid transaction');
+  const response=await fetch(`https://api.flutterwave.com/v3/transactions/${id}/verify`,{headers:{Authorization:`Bearer ${process.env.FLUTTERWAVE_SECRET_KEY}`},signal:AbortSignal.timeout(15000)});
+  const verified=await response.json();const tx=verified.data;
+  if(!response.ok||verified.status!=='success'||tx?.status!=='successful'||String(tx.id)!==id)throw new Error('Payment not verified');
+  const {data:expected,error}=await sb.from('subscription_payments').select('*').eq('transaction_reference',tx.tx_ref).single();
+  if(error||!expected||tx.currency!==expected.currency||Number(tx.amount)!==Number(expected.amount)||(expected.provider_transaction_id&&String(expected.provider_transaction_id)!==id))throw new Error('Stored payment mismatch');
+  const {error:writeError}=await sb.from('subscription_payments').update({status:'SUCCESSFUL',provider_transaction_id:id,provider_response:{id,reference:tx.tx_ref,amount:tx.amount,currency:tx.currency,status:tx.status}}).eq('transaction_reference',tx.tx_ref).eq('status','PENDING');
+  if(writeError)throw writeError;return res.json({acknowledged:true});
+ }catch{return res.status(503).json({acknowledged:false,error:'Payment verification or durable update failed'});}
 });
 
 
-
 async function startServer(port = PORT) {
+  app.use('/api', (_req,res)=>res.status(404).json({error:'API route not found'}));
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -2358,21 +783,28 @@ async function startServer(port = PORT) {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
+    app.get(['/server.cjs','/server.cjs.map'],(_req,res)=>res.status(404).end());
     app.use(express.static(distPath));
     app.get(['/patient', '/patient/*', '/patient.html'], (_req, res) => {
       res.sendFile(path.join(distPath, 'patient.html'));
     });
-    app.get('*all', (_req, res) => {
+    app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
   const server = app.listen(port, HOST, () => {
-    console.log(`Quantum Pharma-Cash PMS running on http://localhost:${port}`);
+    console.log(JSON.stringify({event:'server_started',port}));
+  });
+
+  for(const signal of ['SIGTERM','SIGINT'] as const) process.once(signal,()=>{
+    console.log(JSON.stringify({event:'server_stopping',signal}));
+    server.close(()=>process.exit(0));
+    setTimeout(()=>process.exit(1),25000).unref();
   });
 
   server.on('error', (error: NodeJS.ErrnoException) => {
-    if (error.code === 'EADDRINUSE') {
+    if (error.code === 'EADDRINUSE' && process.env.NODE_ENV !== 'production') {
       console.warn(`Port ${port} is already in use, trying ${port + 1}...`);
       void startServer(port + 1);
       return;
@@ -2382,4 +814,5 @@ async function startServer(port = PORT) {
   });
 }
 
-startServer();
+export { app };
+if (process.env.ZENITHRX_NO_LISTEN !== 'true') startServer();

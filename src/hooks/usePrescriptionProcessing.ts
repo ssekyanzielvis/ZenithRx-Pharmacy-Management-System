@@ -25,8 +25,8 @@ export interface UsePrescriptionProcessingProps {
   prescriptions: Prescription[];
   drugs: DrugItem[];
   tenantId?: string;
-  onDispensePrescription: (rxId: string) => void;
-  onAddPrescription: (newRx: Prescription) => void;
+  onDispensePrescription: (rxId: string, reviewed?:Prescription) => Promise<void>;
+  onAddPrescription: (newRx: Prescription) => Promise<void>;
 }
 
 export function usePrescriptionProcessing({
@@ -123,7 +123,7 @@ export function usePrescriptionProcessing({
         );
         setR2FileId(result.fileId);
       } catch (err: any) {
-        console.warn('[usePrescriptionProcessing] R2 upload failed (falling back to local preview):', err.message);
+        setAiError('Document upload failed. The preview is local only; retry the upload before saving.');
       } finally {
         setIsUploading(false);
       }
@@ -181,8 +181,8 @@ export function usePrescriptionProcessing({
   // ─── Clinical Safety Check ─────────────────────────────────────────────────
   const handleCheckInteractions = useCallback(async (
     rx: Prescription,
-    patientAllergies = 'None reported',
-    conditions = 'None reported'
+    patientAllergies = 'Unknown ? requires pharmacist review',
+    conditions = 'Unknown ? requires pharmacist review'
   ) => {
     setIsCheckingInteractions(true);
     setClinicalAnalysis(null);
@@ -204,7 +204,7 @@ export function usePrescriptionProcessing({
     const shortages: StockShortage[] = [];
     for (const med of rx.medications) {
       const matchingDrug = drugs.find(
-        (d) => d.id === med.drugId || d.brandName.toLowerCase() === med.drugName.toLowerCase()
+        (d) => d.id === med.drugId
       );
       const available = matchingDrug ? matchingDrug.stockQty : 0;
       const remainingNeeded = med.quantity - med.dispensedQty;
@@ -220,25 +220,27 @@ export function usePrescriptionProcessing({
   }, [drugs]);
 
   const canDispense = useCallback((rx: Prescription): boolean => {
-    return rx.status !== 'Dispensed' && getStockShortages(rx).length === 0;
+    return Boolean(rx.verifiedBy) && !['Dispensed','Cancelled','Fully Dispensed'].includes(rx.status) && getStockShortages(rx).length === 0;
   }, [getStockShortages]);
 
-  const handleDispense = useCallback((rxId: string) => {
-    onDispensePrescription(rxId);
-  }, [onDispensePrescription]);
+  const handleDispense = useCallback(async (rxId: string) => {
+    try {await onDispensePrescription(rxId,prescriptions.find(rx=>rx.id===rxId));return true;}
+    catch(error){setAiError(error instanceof Error?error.message:'Dispensing failed.');return false;}
+  }, [onDispensePrescription,prescriptions]);
 
   // ─── Convert Parsed AI Data to New Prescription ───────────────────────────
-  const handleCreatePrescriptionFromAi = useCallback((parsed: ParsedPrescription) => {
+  const handleCreatePrescriptionFromAi = useCallback(async (parsed: ParsedPrescription) => {
+    try {
+    if(uploadedFile&&!r2FileId)throw new Error('Upload has not been confirmed. Retry the upload before saving.');
     const now = new Date().toISOString().split('T')[0];
-    const rxNumber = `RX-${Date.now().toString().slice(-6)}`;
+    const rxNumber = `RX-${crypto.randomUUID()}`;
 
     let totalCost = 0;
     const medications = parsed.medications.map((m) => {
-      const matchingDrug = drugs.find(
-        (d) => d.brandName.toLowerCase().includes(m.drugName.toLowerCase()) ||
-               d.genericName.toLowerCase().includes(m.drugName.toLowerCase())
-      );
-      const unitPrice = matchingDrug ? matchingDrug.sellingPrice : 5000;
+      const candidates=drugs.filter(d=>d.brandName.toLowerCase()===m.drugName.toLowerCase());
+      if(candidates.length!==1||!m.dosage||!m.frequency||!m.duration||!Number.isInteger(m.quantity)||m.quantity<=0)throw new Error('OCR is incomplete or the medicine is ambiguous. Use manual entry to confirm the exact medicine, dose, frequency, duration and quantity.');
+      const matchingDrug=candidates[0];
+      const unitPrice = matchingDrug.sellingPrice;
       const lineCost = unitPrice * (m.quantity || 1);
       totalCost += lineCost;
 
@@ -256,29 +258,30 @@ export function usePrescriptionProcessing({
     });
 
     const newPrescription: Prescription = {
-      id: `rx-${Date.now()}`,
+      id: crypto.randomUUID(),
       rxNumber,
-      patientName: parsed.patientName || 'Unknown Patient',
-      patientAge: Number(parsed.patientAge) || 30,
+      patientName: parsed.patientName || '',
+      patientAge: Number(parsed.patientAge) || 0,
       patientGender: parsed.patientGender || 'Male',
-      patientPhone: parsed.patientPhone || '+256700000000',
-      doctorName: parsed.doctorName || 'Dr. Medical Officer',
-      doctorLicence: parsed.doctorLicence || 'UMDPC-2026-REG',
-      hospitalName: parsed.hospitalName || 'Mulago National Referral Hospital',
+      patientPhone: parsed.patientPhone || '',
+      doctorName: parsed.doctorName || '',
+      doctorLicence: parsed.doctorLicence || '',
+      hospitalName: parsed.hospitalName || '',
       date: now,
       status: 'Pending',
       medications,
       totalCost,
-      notes: parsed.clinicalNotes || parsed.diagnosis || '',
+      notes: 'UNVERIFIED OCR SUGGESTION. ' + (parsed.clinicalNotes || parsed.diagnosis || ''),
     };
 
-    onAddPrescription(newPrescription);
+    await onAddPrescription(newPrescription);
     setSelectedRxId(newPrescription.id);
     setShowAddModal(false);
     clearUploadedFile();
     setRxNotesText('');
     setParsedAiData(null);
-  }, [drugs, onAddPrescription, clearUploadedFile]);
+    } catch(error){setAiError(error instanceof Error?error.message:'Prescription could not be saved.');}
+  }, [drugs, onAddPrescription, clearUploadedFile,uploadedFile,r2FileId]);
 
   return {
     // Queue & Filter

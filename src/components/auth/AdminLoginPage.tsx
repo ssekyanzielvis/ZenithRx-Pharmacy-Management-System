@@ -36,8 +36,8 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
   isModal = false,
 }) => {
   const { resolvedTheme, toggleTheme } = useTheme();
-  const [email, setEmail] = useState('ssekyanzielvis1@gmail.com');
-  const [password, setPassword] = useState('Su4at3#0');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [mfaCode, setMfaCode] = useState('');
@@ -59,22 +59,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
     }
   };
 
-  const handleQuickDemoLogin = async () => {
-    setEmail('ssekyanzielvis1@gmail.com');
-    setPassword('Su4at3#0');
-    auth.clearError();
-    setSubmitting(true);
-    try {
-      await auth.signIn('ssekyanzielvis1@gmail.com', 'Su4at3#0');
-      if (onSuccess) {
-        onSuccess();
-      }
-    } catch (err) {
-      console.error('[AdminLogin] Quick demo login failed:', err);
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const handleQuickDemoLogin = () => auth.clearError();
 
   const content = (
     <div
@@ -153,7 +138,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
               Admin Username
             </span>
             <span className="font-mono text-slate-900 dark:text-white font-semibold select-all">
-              ssekyanzielvis1@gmail.com
+              your-account@example.com
             </span>
           </div>
           <div className="bg-white dark:bg-slate-800/80 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700">
@@ -161,7 +146,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
               Password
             </span>
             <span className="font-mono text-slate-900 dark:text-white font-semibold select-all">
-              Su4at3#0
+              [retired]
             </span>
           </div>
         </div>

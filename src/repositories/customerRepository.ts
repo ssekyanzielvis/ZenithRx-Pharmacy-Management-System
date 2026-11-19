@@ -1,3 +1,4 @@
+import { requireTenant, commitIntent } from '../services/durableOperations';
 /**
  * customerRepository.ts — ZenithRx Customer/Patient Profile Repository
  * Clean Architecture: Infrastructure Layer
@@ -6,20 +7,24 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { CustomerProfile } from '../types';
 import { DbCustomer } from '../lib/database.types';
-import { INITIAL_CUSTOMERS } from '../data/mockData';
+
 
 function dbToDomain(row: DbCustomer): CustomerProfile {
   const genderCapitalized =
     row.gender === 'male' ? 'Male' : row.gender === 'female' ? 'Female' : 'Male';
 
   return {
+    revision:row.revision,
+    dateOfBirth:row.date_of_birth || undefined,
+    chronicMedications:(row.chronic_medications || []) as CustomerProfile['chronicMedications'],
+    loyaltyPoints:row.loyalty_points,
     id:                       row.id,
     name:                     row.name,
     phone:                    row.phone,
     email:                    row.email ?? '',
     age:                      row.age ?? 0,
     gender:                   genderCapitalized,
-    bloodGroup:               row.blood_group ?? 'O+',
+    bloodGroup:               row.blood_group ?? '',
     allergies:                row.allergies ?? [],
     chronicConditions:        row.chronic_conditions ?? [],
     activePrescriptionsCount: 0,
@@ -32,9 +37,7 @@ function dbToDomain(row: DbCustomer): CustomerProfile {
 }
 
 export async function getAllCustomers(tenantId: string): Promise<CustomerProfile[]> {
-  if (!isSupabaseConfigured || !supabase) {
-    return INITIAL_CUSTOMERS;
-  }
+  if (!isSupabaseConfigured || !supabase) throw new Error('Database unavailable; operation was not committed.');
   const { data, error } = await supabase
     .from('customers')
     .select('*')
@@ -46,12 +49,7 @@ export async function getAllCustomers(tenantId: string): Promise<CustomerProfile
 }
 
 export async function searchCustomers(tenantId: string, query: string): Promise<CustomerProfile[]> {
-  if (!isSupabaseConfigured || !supabase) {
-    const q = query.toLowerCase();
-    return INITIAL_CUSTOMERS.filter(c =>
-      c.name.toLowerCase().includes(q) || c.phone.includes(q)
-    );
-  }
+  if (!isSupabaseConfigured || !supabase) throw new Error('Database unavailable; operation was not committed.');
   const { data, error } = await supabase
     .from('customers')
     .select('*')
@@ -62,47 +60,16 @@ export async function searchCustomers(tenantId: string, query: string): Promise<
   return ((data as DbCustomer[]) ?? []).map(dbToDomain);
 }
 
-export async function upsertCustomer(
-  customer: Omit<CustomerProfile, 'id'>,
-  tenantId: string
-): Promise<CustomerProfile> {
-  if (!isSupabaseConfigured || !supabase) throw new Error('Supabase not configured');
-  const genderLower = (customer.gender?.toLowerCase() === 'female' ? 'female' : 'male') as 'male' | 'female';
-
-  const { data, error } = await (supabase
-    .from('customers') as any)
-    .insert({
-      tenant_id:            tenantId,
-      name:                 customer.name,
-      phone:                customer.phone,
-      email:                customer.email || null,
-      age:                  customer.age,
-      gender:               genderLower,
-      blood_group:          customer.bloodGroup || null,
-      allergies:            customer.allergies ?? [],
-      chronic_conditions:   customer.chronicConditions ?? [],
-      loyalty_points:       0,
-      total_purchases_ugx:  customer.totalAmountSpent ?? 0,
-      insurance_provider:   customer.insuranceProvider || null,
-      policy_number:        customer.policyNumber || null,
-    })
-    .select()
-    .single();
-
-  if (error) throw new Error(`[customerRepository.upsert] ${error.message}`);
-  return dbToDomain(data as DbCustomer);
+function profilePayload(customer:Omit<CustomerProfile,'id'>) {
+ const {name,phone,email,age,gender,bloodGroup,allergies,chronicConditions,insuranceProvider,policyNumber,dateOfBirth,chronicMedications}=customer;
+ return {name,phone,email,age,gender,bloodGroup,allergies,chronicConditions,insuranceProvider,policyNumber,dateOfBirth,chronicMedications:chronicMedications||[]};
 }
-
-export async function updateLoyaltyPoints(
-  id: string,
-  points: number,
-  totalPurchasesIncrease: number
-): Promise<void> {
-  if (!isSupabaseConfigured || !supabase) return;
-  const { error } = await (supabase.rpc as any)('increment_loyalty_points', {
-    p_customer_id:           id,
-    p_points:                points,
-    p_purchase_amount:       totalPurchasesIncrease,
-  });
-  if (error) throw new Error(`[customerRepository.updateLoyalty] ${error.message}`);
+export async function upsertCustomer(customer:Omit<CustomerProfile,'id'>,tenantId:string):Promise<CustomerProfile> {
+ return dbToDomain((await commitIntent('customer_save',profilePayload(customer),tenantId)).customer);
+}
+export async function updateCustomer(customer:CustomerProfile):Promise<CustomerProfile> {
+ return dbToDomain((await commitIntent('customer_save',{...profilePayload(customer),id:customer.id,expectedRevision:customer.revision})).customer);
+}
+export async function updateLoyaltyPoints(_id:string,_points:number,_totalPurchasesIncrease:number):Promise<void> {
+ throw new Error('Rewards must be derived from recorded purchases; no points were changed.');
 }

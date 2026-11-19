@@ -9,6 +9,7 @@
 export type SessionRole = 'patient' | 'staff' | 'quantum_admin';
 
 const TOKEN_KEY = 'zenithrx__auth_token'; // `zenithrx__` prefix → never synced to the hub
+let verifiedSession: {sub:string;role:SessionRole;exp:number;token:string} | null = null;
 const ROLE_KEY = 'zenithrx__auth_role';
 export const AUTH_CHANGE_EVENT = 'zenithrx:auth-change';
 
@@ -18,21 +19,26 @@ function storageFor(role: SessionRole): Storage {
 }
 
 export function setAuthToken(token: string, role: SessionRole) {
-  clearAuthToken(false);
+  const previous=sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY);
+  if(!previous || decode(previous)?.sub!==decode(token)?.sub) clearAuthToken(false);
+  verifiedSession = null;
+  for (const storage of [localStorage,sessionStorage]) {storage.removeItem(TOKEN_KEY);storage.removeItem(ROLE_KEY);}
   storageFor(role).setItem(TOKEN_KEY, token);
   storageFor(role).setItem(ROLE_KEY, role);
   window.dispatchEvent(new CustomEvent(AUTH_CHANGE_EVENT));
 }
 
 export function clearAuthToken(notify = true) {
+  verifiedSession = null;
   for (const s of [localStorage, sessionStorage]) {
+    for (let i=s.length-1;i>=0;i--) { const key=s.key(i); if(key?.startsWith('zenithrx_') && !/theme/.test(key)) s.removeItem(key); }
     s.removeItem(TOKEN_KEY);
     s.removeItem(ROLE_KEY);
   }
   if (notify) window.dispatchEvent(new CustomEvent(AUTH_CHANGE_EVENT));
 }
 
-function decode(token: string): { exp: number } | null {
+function decode(token: string): { exp: number; sub?:string } | null {
   try {
     return JSON.parse(atob(token.split('.')[0].replace(/-/g, '+').replace(/_/g, '/')));
   } catch {
@@ -45,7 +51,7 @@ export function getAuthToken(): string | null {
   const token = sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY);
   if (!token) return null;
   const claims = decode(token);
-  if (!claims || claims.exp * 1000 < Date.now()) {
+  if (!claims || !Number.isFinite(claims.exp) || claims.exp * 1000 <= Date.now()) {
     clearAuthToken();
     return null;
   }
@@ -53,8 +59,20 @@ export function getAuthToken(): string | null {
 }
 
 export function getAuthRole(): SessionRole | null {
-  if (!getAuthToken()) return null;
-  return (sessionStorage.getItem(ROLE_KEY) || localStorage.getItem(ROLE_KEY)) as SessionRole | null;
+  const token=getAuthToken();
+  return token && verifiedSession?.token===token && verifiedSession.exp*1000>Date.now()?verifiedSession.role:null;
+}
+export async function validateAuthSession() {
+  const token=getAuthToken(); if(!token)return null;
+  try {
+    const res=await fetch('/api/auth/me',{headers:{Authorization:'Bearer '+token},cache:'no-store'});
+    const data=await res.json();
+    if(getAuthToken()!==token)return null;
+    if(!res.ok || !data.claims || !['staff','patient','quantum_admin'].includes(data.claims.role)) {clearAuthToken();return null;}
+    verifiedSession={...data.claims,token};
+    window.dispatchEvent(new CustomEvent(AUTH_CHANGE_EVENT));
+    return data.claims;
+  } catch {verifiedSession=null;return null;}
 }
 
 let installed = false;
@@ -62,6 +80,8 @@ let installed = false;
 export function installAuthFetch() {
   if (installed || typeof window === 'undefined') return;
   installed = true;
+  void validateAuthSession();
+  setInterval(()=>{void validateAuthSession();},60000);
   const nativeFetch = window.fetch.bind(window);
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     try {

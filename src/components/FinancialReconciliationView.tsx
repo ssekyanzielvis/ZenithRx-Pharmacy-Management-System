@@ -80,11 +80,13 @@ export const FinancialReconciliationView: React.FC<FinancialReconciliationViewPr
     },
   ]);
 
+  const [loadError,setLoadError]=useState('');
   const loadData = async () => {
     setLoading(true);
+    try {
     const data = await getPaymentLedger(tenantId);
     setLedger(data);
-    setLoading(false);
+    }catch(error){setLedger([]);setLoadError(error instanceof Error?error.message:'Ledger unavailable.');}finally{setLoading(false);}
   };
 
   useEffect(() => {
@@ -157,7 +159,8 @@ export const FinancialReconciliationView: React.FC<FinancialReconciliationViewPr
   const renderStateBadge = (state: PaymentState) => {
     switch (state) {
       case 'SETTLED':
-        return (
+        if(loadError)return <div role="alert">{loadError}<button onClick={loadData}>Retry</button></div>;
+  return (
           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
             <CheckCircle2 className="w-2.5 h-2.5" /> SETTLED
           </span>
