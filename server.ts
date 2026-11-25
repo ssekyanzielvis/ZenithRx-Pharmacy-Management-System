@@ -780,6 +780,12 @@ async function startServer(port = PORT) {
       server: { middlewareMode: true },
       appType: 'spa',
     });
+    // Serve the patient React entry point at the same routes as production.
+    app.get(['/patient', '/patient/*'], (req, _res, next) => {
+      const queryIndex = req.url.indexOf('?');
+      req.url = '/patient.html' + (queryIndex >= 0 ? req.url.slice(queryIndex) : '');
+      next();
+    });
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');

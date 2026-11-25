@@ -1,7 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
-import fs from 'node:fs';
 import {test,expect} from '../phase8/browser-test';
-for(const viewport of [{width:390,height:844},{width:768,height:1024},{width:1440,height:1000}])test(`patient workflow at ${viewport.width}px`,async({page})=>{await page.setViewportSize(viewport);
+for(const viewport of [{width:390,height:844},{width:768,height:1024},{width:1440,height:1000}])test(`patient workflow at ${viewport.width}px`,async({page},testInfo)=>{await page.setViewportSize(viewport);
  const patient={id:'fixture-patient',fullName:'Synthetic Patient',phone:'256700000001',email:'fixture@example.invalid',allergies:['Synthetic allergy'],chronicConditions:[],district:'Test',registeredAt:'2026-11-18'};
  const tenant='11111111-1111-4111-8111-111111111111',drug='22222222-2222-4222-8222-222222222222';
  const claims={sub:patient.id,role:'patient',exp:Math.floor(Date.now()/1000)+3600};const token=Buffer.from(JSON.stringify(claims)).toString('base64url')+'.synthetic-signature';
@@ -25,7 +24,9 @@ for(const viewport of [{width:390,height:844},{width:768,height:1024},{width:144
  });
  await page.route('**/synthetic-upload',route=>route.fulfill({status:200,body:''}));
  await page.goto('/patient.html');
- await expect(page.getByRole('heading',{name:'Fixture medicine'})).toBeVisible();fs.mkdirSync('docs/audit/phase7-evidence',{recursive:true});await page.screenshot({path:`docs/audit/phase7-evidence/patient-catalogue-${viewport.width}.png`,fullPage:true});const scan=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa','wcag22aa']).analyze();expect(scan.violations).toEqual([]);
+ await expect(page.getByRole('heading',{name:'Less searching. More peace of mind.'})).toBeVisible();
+ await page.getByRole('button',{name:'Find a medicine',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Fixture medicine'})).toBeVisible();await page.screenshot({path:testInfo.outputPath(`patient-catalogue-${viewport.width}.png`),fullPage:true});const scan=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa','wcag22aa']).analyze();expect(scan.violations).toEqual([]);
  await page.getByRole('button',{name:'Account',exact:true}).click();await page.getByRole('button',{name:'register',exact:true}).click();
  await page.getByLabel('Full name',{exact:true}).fill(patient.fullName);await page.getByLabel('Phone',{exact:true}).fill(patient.phone);await page.getByLabel('Email (optional)').fill(patient.email);await page.getByLabel(/^Password/).fill('SyntheticPassword123');await page.getByRole('button',{name:'Continue',exact:true}).click();
  await expect(page.getByText('Signed in as Synthetic Patient')).toBeVisible();await page.getByRole('button',{name:'Add to cart',exact:true}).click();await page.getByRole('button',{name:'Cart (1)',exact:true}).click();
@@ -35,11 +36,11 @@ for(const viewport of [{width:390,height:844},{width:768,height:1024},{width:144
  await page.getByRole('button',{name:'Notifications (1)',exact:true}).click();await page.getByRole('button',{name:'Mark read'}).click();await expect(page.getByRole('button',{name:'Notifications (0)',exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Prescriptions',exact:true}).click();await page.getByLabel('Receiving pharmacy').selectOption(tenant);await page.getByLabel('JPEG, PNG or PDF, maximum 10 MB').setInputFiles({name:'synthetic.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7 synthetic fixture')});await page.getByRole('button',{name:'Upload and submit'}).click();await expect(page.getByText('prescription-fixture: submitted')).toBeVisible();
  await page.getByRole('button',{name:'AI assistance',exact:true}).click();await page.getByLabel('Your question').fill('How can I contact my pharmacist?');await expect(page.getByRole('button',{name:'Ask AI',exact:true})).toBeDisabled();await page.getByRole('checkbox').check();await page.getByRole('button',{name:'Ask AI',exact:true}).click();await expect(page.getByText('AI-generated suggestion:',{exact:false})).toBeVisible();expect(aiRequests[0].consent).toBe(true);expect(aiRequests[0].patientContext).toBeUndefined();
- const scanPrivate=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa','wcag22aa']).analyze();expect(scanPrivate.violations).toEqual([]);await page.screenshot({path:`docs/audit/phase7-evidence/patient-private-${viewport.width}.png`,fullPage:true});
+ const scanPrivate=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa','wcag22aa']).analyze();expect(scanPrivate.violations).toEqual([]);await page.screenshot({path:testInfo.outputPath(`patient-private-${viewport.width}.png`),fullPage:true});
  const profileStored=await page.evaluate(()=>localStorage.getItem('zenithrx_patient_session_v2'));expect(profileStored).toBeNull();
  await page.getByRole('button',{name:'Sign out',exact:true}).click();await expect(page.getByText('Signed in as Synthetic Patient')).toHaveCount(0);await expect(page.getByText('AI-generated suggestion:',{exact:false})).toHaveCount(0);
  const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth);expect(overflow).toBe(false);
 });
-test('unavailable catalogue shows an actionable error without seeded medicine fallback',async({page})=>{await page.route('**/api/**',r=>r.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Medicine availability unavailable. Try again later.'})}));await page.goto('/patient.html');await expect(page.getByRole('alert')).toContainText('unavailable');await expect(page.getByRole('button',{name:'Add to cart',exact:true})).toHaveCount(0);});
+test('unavailable catalogue shows an actionable error without seeded medicine fallback',async({page},testInfo)=>{await page.route('**/api/**',r=>r.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Medicine availability unavailable. Try again later.'})}));await page.goto('/patient.html');await expect(page.getByRole('alert')).toContainText('unavailable');await expect(page.getByRole('button',{name:'Add to cart',exact:true})).toHaveCount(0);});
 
-test('unavailable proxy response is actionable rather than a JSON parser error',async({page})=>{await page.route('**/api/**',r=>r.fulfill({status:502,contentType:'text/html',body:'<h1>Unavailable</h1>'}));await page.goto('/patient.html');await expect(page.getByRole('alert')).toContainText('Service unavailable');await expect(page.getByRole('alert')).not.toContainText('JSON');});
+test('unavailable proxy response is actionable rather than a JSON parser error',async({page},testInfo)=>{await page.route('**/api/**',r=>r.fulfill({status:502,contentType:'text/html',body:'<h1>Unavailable</h1>'}));await page.goto('/patient.html');await expect(page.getByRole('alert')).toContainText('Service unavailable');await expect(page.getByRole('alert')).not.toContainText('JSON');});

@@ -1,3 +1,5 @@
+import {useScreenNavigation} from './hooks/useScreenNavigation';
+import {BackButton} from './components/ui/BackButton';
 import {StockControlWorkspace} from './components/StockControlWorkspace';
 import {commitIntent} from './services/durableOperations';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
@@ -210,8 +212,7 @@ export default function App() {
     return 'overview';
   };
 
-  const [activeTab, setActiveTab]         = useState<ModuleTab>(getInitialTab);
-  const [navigationHistory, setNavigationHistory] = useState<ModuleTab[]>([]);
+  const {screen:activeTab,navigate:setActiveTab,back:goBack} = useScreenNavigation<ModuleTab>('pharmacy',getInitialTab,'overview',tab=>`/${tab}`);
   const [showLanding, setShowLanding]     = useState<boolean>(() => {
     const p = (window.location.pathname + window.location.hash + window.location.search).toLowerCase();
     if (p.includes('app') || p.includes('accept-invite') || p.includes('token=') || p.includes('invite') || p.includes('admin')) return false;
@@ -224,33 +225,10 @@ export default function App() {
   const [isFeedbackModalOpen, setIsFeedbackModalOpen] = useState(false);
 
   const handleTabChange = (tab: ModuleTab) => {
-    if (tab !== activeTab) {
-      setNavigationHistory((prev) => [...prev, activeTab]);
-    }
     setActiveTab(tab);
     setShowPromoFlyer(false);
-    if (window.history && window.history.pushState) {
-      window.history.pushState(null, '', `/${tab}`);
-    }
   };
-
-  const handleGoBack = () => {
-    if (navigationHistory.length > 0) {
-      const prevTab = navigationHistory[navigationHistory.length - 1];
-      setNavigationHistory((prev) => prev.slice(0, prev.length - 1));
-      setActiveTab(prevTab);
-      setShowPromoFlyer(false);
-      if (window.history && window.history.pushState) {
-        window.history.pushState(null, '', `/${prevTab}`);
-      }
-    } else {
-      setActiveTab('overview');
-      setShowPromoFlyer(false);
-      if (window.history && window.history.pushState) {
-        window.history.pushState(null, '', '/overview');
-      }
-    }
-  };
+  const handleGoBack = () => {setShowPromoFlyer(false);goBack();};
 
   // ─── Active client (Admin context) ──────────────────────────────────────────
   const [activeClient, setActiveClient] = useState<ClientSubscription>(
@@ -277,7 +255,7 @@ export default function App() {
       if (p.includes('invite') || p.includes('admin') || p.includes('app') || p.includes('accept-invite')) {
         setShowLanding(false);
       }
-      setActiveTab(getInitialTab());
+
     };
     window.addEventListener('popstate', handleLocationChange);
     window.addEventListener('hashchange', handleLocationChange);
@@ -388,29 +366,17 @@ export default function App() {
 
   if (isAcceptingInviteRoute) {
     return (
-      <AcceptCollaboratorInvitePage
+      <><div className="p-3"><BackButton onBack={handleGoBack}/></div><AcceptCollaboratorInvitePage
         onNavigateHome={() => {
-          if (window.history && window.history.pushState) {
-            window.history.pushState(null, '', '/');
-          }
-          window.location.hash = '';
-          setActiveTab('overview');
+          setActiveTab('overview',true);
         }}
         onNavigateLogin={() => {
-          if (window.history && window.history.pushState) {
-            window.history.pushState(null, '', '/admin');
-          }
-          window.location.hash = '#admin';
           setActiveTab('adminControlPlane');
         }}
         onSuccessLaunch={() => {
-          if (window.history && window.history.pushState) {
-            window.history.pushState(null, '', '/adminControlPlane');
-          }
-          window.location.hash = '#adminControlPlane';
           setActiveTab('adminControlPlane');
         }}
-      />
+      /></>
     );
   }
 
@@ -422,7 +388,7 @@ export default function App() {
 
   if (isVisitingAdminRoute && (!auth.user || !auth.user.isSuperAdmin)) {
     return (
-      <AdminLoginPage
+      <><div className="p-3"><BackButton onBack={handleGoBack}/></div><AdminLoginPage
         auth={auth}
         onSuccess={() => {
           handleTabChange('adminControlPlane');
@@ -430,16 +396,16 @@ export default function App() {
         onBackToStaff={() => {
           handleTabChange('overview');
         }}
-      />
+      /></>
     );
   }
 
   if (!auth.user) {
     return (
-      <LandingPage
+      <><div className="p-3"><BackButton onBack={handleGoBack}/></div><LandingPage
         auth={auth}
         onOpenAdmin={() => handleTabChange('adminControlPlane')}
-      />
+      /></>
     );
   }
 
@@ -453,6 +419,7 @@ export default function App() {
     return (
       <div className="min-h-screen bg-[#070F1C] flex items-center justify-center p-4">
         <div className="w-full max-w-lg bg-[#132032] border border-amber-500/40 rounded-3xl p-6 sm:p-9 shadow-2xl text-left space-y-6">
+          <BackButton onBack={handleGoBack}/>
           <div className="flex items-center gap-3 pb-4 border-b border-slate-800">
             <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
               <span className="text-xl font-black">⏳</span>
@@ -520,7 +487,7 @@ export default function App() {
 
   // ─── Subscription Gate ───────────────────────────────────────────────────
   if (auth.user.subscriptionStatus !== 'active' && !auth.user.isSuperAdmin) {
-    return <SubscriptionPage auth={auth} />;
+    return <><div className="p-3"><BackButton onBack={handleGoBack}/></div><SubscriptionPage auth={auth}/></>;
   }
 
   // ─── Authenticated app shell ─────────────────────────────────────────────
@@ -585,32 +552,20 @@ export default function App() {
           }}
         >
         {showPromoFlyer ? (
-          <PromoBannerView
+          <><div className="mb-4"><BackButton onBack={()=>setShowPromoFlyer(false)}/></div><PromoBannerView
             onSelectFeature={handleSelectFeatureFromPoster}
             openBarcodeScanner={() => setIsBarcodeOpen(true)}
             activeClient={activeClient}
             setActiveClient={setActiveClient}
             onOpenFeedbackModal={() => setIsFeedbackModalOpen(true)}
-          />
+          /></>
         ) : (
           <div>
             {/* Back Button Navigation Bar on every subpage/module */}
-            {activeTab !== 'overview' && (
+            {(
               <div className="mb-5 flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#0D1A2A] border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 px-4 shadow-xs">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <button
-                    onClick={handleGoBack}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-700 dark:hover:text-emerald-400 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-bold transition-all cursor-pointer shadow-xs group shrink-0"
-                    title="Return to previous page"
-                  >
-                    <ArrowLeft className="w-3.5 h-3.5 group-hover:-translate-x-0.5 transition-transform text-emerald-600 dark:text-emerald-400" />
-                    <span>Back to Previous Page</span>
-                    {navigationHistory.length > 0 && (
-                      <span className="hidden md:inline text-[11px] text-slate-400 dark:text-slate-500 font-normal">
-                        ({getTabLabel(navigationHistory[navigationHistory.length - 1])})
-                      </span>
-                    )}
-                  </button>
+                  <BackButton onBack={handleGoBack}/>
 
                   <div className="h-4 w-px bg-slate-200 dark:bg-slate-700 mx-1 hidden sm:block" />
 

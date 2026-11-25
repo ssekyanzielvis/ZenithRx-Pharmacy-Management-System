@@ -23,6 +23,7 @@ test('mobile patient requests: recoverable checkout, private inbox, uploads, AI 
  });
  await page.route('**/synthetic-upload',route=>route.fulfill({status:200,body:''}));
  await page.goto('/patient.html');
+ await page.getByRole('button',{name:'Find a medicine',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Fixture medicine'})).toBeVisible();
  await page.getByRole('button',{name:'Account',exact:true}).click();await page.getByRole('button',{name:'register',exact:true}).click();
  await page.getByLabel('Full name',{exact:true}).fill(patient.fullName);await page.getByLabel('Phone',{exact:true}).fill(patient.phone);await page.getByLabel('Email (optional)').fill(patient.email);await page.getByLabel(/^Password/).fill('SyntheticPassword123');await page.getByRole('button',{name:'Continue',exact:true}).click();
@@ -37,4 +38,5 @@ test('mobile patient requests: recoverable checkout, private inbox, uploads, AI 
  await page.getByRole('button',{name:'Sign out',exact:true}).click();await expect(page.getByText('Signed in as Synthetic Patient')).toHaveCount(0);await expect(page.getByText('AI-generated suggestion:',{exact:false})).toHaveCount(0);
  const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth);expect(overflow).toBe(false);
 });
-test('unavailable catalogue shows an actionable error without seeded medicine fallback',async({page})=>{await page.route('**/api/**',r=>r.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Medicine availability unavailable. Try again later.'})}));await page.goto('/patient.html');await expect(page.getByRole('alert')).toContainText('unavailable');await expect(page.getByRole('button',{name:'Add to cart',exact:true})).toHaveCount(0);});
+test('unavailable catalogue shows an actionable error without seeded medicine fallback',async({page})=>{await page.route('**/api/**',r=>r.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Medicine availability unavailable. Try again later.'})}));await page.goto('/patient.html');
+ await page.getByRole('button',{name:'Find a medicine',exact:true}).click();await expect(page.getByRole('alert')).toContainText('unavailable');await expect(page.getByRole('button',{name:'Add to cart',exact:true})).toHaveCount(0);});
