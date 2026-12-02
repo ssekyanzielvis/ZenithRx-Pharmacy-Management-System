@@ -58,6 +58,7 @@ export const PharmacyRegistryPanel: React.FC<PharmacyRegistryPanelProps> = ({
   const [capacityData, setCapacityData] = useState<Record<string, TenantCapacityMetrics>>({});
   const [selectedEntity, setSelectedEntity] = useState<CertifiedPharmacyEntity | null>(null);
   const [actionSuccessMsg, setActionSuccessMsg] = useState<string | null>(null);
+  const [actionErrorMsg, setActionErrorMsg] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   // Load capacity & metrics
@@ -98,19 +99,23 @@ export const PharmacyRegistryPanel: React.FC<PharmacyRegistryPanelProps> = ({
   );
 
   const handleApprovePharmacy = async (pharmacyId: string) => {
-    const res = await pharmacyRegistrationService.approvePharmacy(
-      pharmacyId,
-      'Arthur Ssenabulya (Super Admin)',
-      'Verified with National Drug Authority Uganda master premises register.'
-    );
-
-    if (res.success) {
-      setActionSuccessMsg(
-        `✓ Pharmacy "${res.entity?.pharmacyName}" approved! NDA certificate verified & operating tools unlocked.`
+    setActionErrorMsg(null);
+    try {
+      const res = await pharmacyRegistrationService.approvePharmacy(
+        pharmacyId,
+        'Verified System Administrator',
+        'Verified with National Drug Authority Uganda master premises register.'
       );
-      setCertifiedPharmacies(pharmacyRegistrationService.getAllPharmacies());
-      setSelectedEntity(null);
-      setTimeout(() => setActionSuccessMsg(null), 5000);
+      if (res.success) {
+        setActionSuccessMsg(
+          `✓ Pharmacy "${res.entity?.pharmacyName}" approved. The verified owner can now sign in.`
+        );
+        setCertifiedPharmacies(pharmacyRegistrationService.getAllPharmacies());
+        setSelectedEntity(null);
+        setTimeout(() => setActionSuccessMsg(null), 5000);
+      }
+    } catch (error:any) {
+      setActionErrorMsg(error?.message || 'Pharmacy approval could not be completed.');
     }
   };
 
@@ -212,6 +217,11 @@ export const PharmacyRegistryPanel: React.FC<PharmacyRegistryPanelProps> = ({
         <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 px-4 py-3 rounded-2xl flex items-center gap-3 text-xs font-bold animate-in fade-in shadow-xs">
           <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
           <span>{actionSuccessMsg}</span>
+        </div>
+      )}
+      {actionErrorMsg && (
+        <div role="alert" className="mb-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-sm font-semibold text-red-800">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0"/><span>{actionErrorMsg}</span>
         </div>
       )}
 

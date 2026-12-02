@@ -727,7 +727,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
 
             {/* Switch to Admin Control Plane if user is Super Admin */}
-            {user?.isSuperAdmin && (
+            {(user?.isSuperAdmin || user?.isPlatformAdmin) && (
               <button
                 onClick={() => setActiveTab('adminControlPlane')}
                 className="w-full text-left px-3 py-2.5 rounded-xl text-xs font-bold flex items-center gap-3 transition-all cursor-pointer text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 shadow-xs"

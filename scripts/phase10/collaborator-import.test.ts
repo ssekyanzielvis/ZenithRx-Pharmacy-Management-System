@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import {prepareCollaboratorImports} from './import-collaborator-invitations';
+const invitation='11111111-1111-4111-8111-111111111111',tenant='22222222-2222-4222-8222-222222222222',actor='33333333-3333-4333-8333-333333333333';
+const pending={id:invitation,tokenHash:'a'.repeat(64),email:'Delegate@Example.invalid',fullName:'Delegate',tenantId:tenant,role:'staff',rankRole:'Assistant Pharmacist',status:'INVITATION_PENDING',expiresAt:'2027-01-01T00:00:00Z',createdAt:'2026-12-01T00:00:00Z'};
+const review={invitationId:invitation,createdBy:actor,reviewedBy:'Security Owner',review:'Reviewed against the verified inviter and tenant records.'};
+const jobs=prepareCollaboratorImports([pending],[review]);assert.equal(jobs.length,1);assert.equal(jobs[0].email,'delegate@example.invalid');assert.equal(jobs[0].created_by,actor);
+await assert.rejects(async()=>prepareCollaboratorImports([{...pending,tokenHash:'raw-token'}],[review]),/invalid identity/);
+await assert.rejects(async()=>prepareCollaboratorImports([{...pending,status:'ACTIVE',userId:actor}],[review]),/matching identity/);
+await assert.rejects(async()=>prepareCollaboratorImports([{...pending,role:'platform_admin',rankRole:'Domain Admin',domainScope:'FINANCE'}],[review]),/Platform invitation scope/);
+console.log('4 collaborator import validation checks passed');

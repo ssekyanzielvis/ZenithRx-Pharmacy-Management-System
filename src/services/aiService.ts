@@ -172,16 +172,8 @@ export async function askPatientCopilot(
   } catch (err: any) {
     console.error('[aiService] askPatientCopilot error:', err);
     return {
-      success: true,
-      fallback: true,
-      data: {
-        triageLevel: 'ROUTINE',
-        reply: "I am having trouble connecting to the cloud clinical engine right now. If this is an urgent health concern, please use the Teleconsult tab to speak with an on-duty licensed pharmacist.",
-        immediateAction: "Contact the pharmacy on-duty pharmacist via phone or teleconsult.",
-        emergencyAlert: false,
-        suggestedQuickReplies: ["Book Teleconsultation", "Call Pharmacy Support", "View Emergency Numbers"]
-      }
+      success: false,
+      error: 'AI assistance is temporarily unavailable. Your message was not processed; please try again.'
     };
   }
 }
-

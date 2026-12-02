@@ -5,7 +5,8 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
+import { aiErrorResponse, generateAIContent, isAIConfigured, validatePatientCompanionResponse } from './aiProvider';
 import crypto from 'crypto';
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, CopyObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -38,6 +39,7 @@ const ipBuckets = new Map<string, IPRateBucket>();
 
 // Security Headers (HSTS, CSP, XSS, Clickjacking, MIME-Sniffing)
 app.use((_req, res, next) => {
+  const developmentWebSocket = process.env.NODE_ENV !== 'production' ? ' ws:' : '';
   res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
@@ -46,7 +48,7 @@ app.use((_req, res, next) => {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self' 'unsafe-inline' https: data: blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https:; img-src 'self' data: blob: https:; connect-src 'self' https: wss:; frame-ancestors 'none';"
+    `default-src 'self' 'unsafe-inline' https: data: blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https:; img-src 'self' data: blob: https:; connect-src 'self' https: wss:${developmentWebSocket}; frame-ancestors 'none';`
   );
   next();
 });
@@ -192,22 +194,6 @@ function getSupabaseAdmin() {
   });
 }
 
-// Lazy load GoogleGenAI client with proper User-Agent header
-function getAIClient() {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
 // Security Endpoint: Report & Triage Failed Login Attempt
 app.post('/api/security/failed-login', (req, res) => {
   const clientIp = req.ip || req.socket.remoteAddress || '127.0.0.1';
@@ -242,14 +228,18 @@ app.post('/api/security/failed-login', (req, res) => {
 });
 
 // ─── Outbound Collaborator Invitation Email Dispatch Engine ─────────────────
-app.post('/api/ai/parse-prescription', async (req, res) => {
+app.post('/api/ai/parse-prescription', requireAuth('staff'), async (req, res) => {
   try {
     const { imageBase64, textContent } = req.body;
-    const ai = getAIClient();
-
-    if (!ai) {
+    const hasImage = typeof imageBase64 === 'string' && imageBase64.length > 0 && imageBase64.length <= 9_500_000;
+    const hasText = typeof textContent === 'string' && textContent.trim().length > 0 && textContent.length <= 20_000;
+    if (!hasImage && !hasText) {
+      return res.status(400).json({ error: 'Provide prescription text or a supported image within the size limit.', code: 'AI_INVALID_REQUEST', retryable: false });
+    }
+    if (!isAIConfigured()) {
       return res.status(503).json({
-        error: 'Gemini API key is not configured.',
+        error: 'AI assistance is not configured.',
+        code: 'AI_NOT_CONFIGURED',
         fallback: true,
       });
     }
@@ -274,8 +264,8 @@ Return JSON with patient info (name, age, gender, phone), doctor info (name, lic
     }
     parts.push({ text: prompt });
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.0-flash',
+    const response = await generateAIContent({
+      capability: imageBase64 ? 'vision' : 'chat',
       contents: parts.length === 1 ? parts[0].text : { parts },
       config: {
         responseMimeType: 'application/json',
@@ -321,19 +311,20 @@ Return JSON with patient info (name, age, gender, phone), doctor info (name, lic
     const parsedData = JSON.parse(jsonText);
     return res.json({ success: true, data: parsedData });
   } catch (error: any) {
-    console.error(JSON.stringify({event:'server_operation_failed'}));
-    return res.status(500).json({ error: error.message || 'Failed to parse prescription' });
+    const failure = aiErrorResponse(error);
+    return res.status(failure.status).json(failure.body);
   }
 });
 
 // AI Endpoint: Clinical Drug Interaction & Allergy Checker
-app.post('/api/ai/drug-check', async (req, res) => {
+app.post('/api/ai/drug-check', requireAuth('staff'), async (req, res) => {
   try {
     const { medications, patientAllergies, conditions } = req.body;
-    const ai = getAIClient();
-
-    if (!ai) {
-      return res.status(503).json({ error: 'Gemini API Key missing' });
+    if (!Array.isArray(medications) || medications.length < 1 || medications.length > 50 || medications.some(value => typeof value !== 'string' || !value.trim() || value.length > 200)) {
+      return res.status(400).json({ error: 'Provide between 1 and 50 valid medication names.', code: 'AI_INVALID_REQUEST', retryable: false });
+    }
+    if (!isAIConfigured()) {
+      return res.status(503).json({ error: 'AI assistance is not configured.', code: 'AI_NOT_CONFIGURED', retryable: false });
     }
 
     const prompt = `Act as Quantum Pharma-Cash Clinical AI Engine. Analyze these medications and patient health factors for potential interactions or risks:
@@ -347,8 +338,8 @@ Evaluate:
 3. Dosing frequency sanity check
 4. Clinical recommendations for dispensing pharmacist`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.0-flash',
+    const response = await generateAIContent({
+      capability: 'chat',
       contents: prompt,
       config: {
         responseMimeType: 'application/json',
@@ -380,19 +371,20 @@ Evaluate:
     const jsonText = response.text || '{}';
     return res.json({ success: true, analysis: JSON.parse(jsonText) });
   } catch (err: any) {
-    console.error(JSON.stringify({event:'server_operation_failed'}));
-    return res.status(500).json({ error: err.message });
+    const failure = aiErrorResponse(err);
+    return res.status(failure.status).json(failure.body);
   }
 });
 
 // AI Endpoint: Clinical Patient Counseling
-app.post('/api/ai/counseling', async (req, res) => {
+app.post('/api/ai/counseling', requireAuth('staff'), async (req, res) => {
   try {
     const { drugName, patientName, dosage } = req.body;
-    const ai = getAIClient();
-
-    if (!ai) {
-      return res.status(503).json({ error: 'Gemini API Key missing' });
+    if (typeof drugName !== 'string' || !drugName.trim() || drugName.length > 200 || typeof dosage !== 'string' || !dosage.trim() || dosage.length > 500) {
+      return res.status(400).json({ error: 'Provide a valid medicine name and dosage.', code: 'AI_INVALID_REQUEST', retryable: false });
+    }
+    if (!isAIConfigured()) {
+      return res.status(503).json({ error: 'AI assistance is not configured.', code: 'AI_NOT_CONFIGURED', retryable: false });
     }
 
     const prompt = `Act as Quantum Pharma-Cash Clinical AI Engine. Provide a patient counseling leaflet for:
@@ -407,16 +399,16 @@ Format the response as plain text (minimal markdown) with the following sections
 4. Side Effects to Monitor
 5. Storage`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.0-flash',
+    const response = await generateAIContent({
+      capability: 'chat',
       contents: prompt,
     });
     
     const text = response.text || '';
     return res.json({ success: true, counselingText: text });
   } catch (err: any) {
-    console.error(JSON.stringify({event:'server_operation_failed'}));
-    return res.status(500).json({ error: err.message });
+    const failure = aiErrorResponse(err);
+    return res.status(failure.status).json(failure.body);
   }
 });
 
@@ -426,32 +418,29 @@ app.post('/api/ai/patient-copilot', requireAuth('patient'), async (req, res) => 
     const {message}=req.body;
     if(req.body.consent!==true||typeof message!=='string'||message.length<1||message.length>2000)return res.status(400).json({error:'Consent and a message of 1-2000 characters are required.'});
     const history:any[]=[];const patientContext:any={};
-    const ai = getAIClient();
-
     if (!message) {
       return res.status(400).json({ error: 'Message is required.' });
     }
 
-    if (!ai) {
+    if (!isAIConfigured()) {
       return res.status(503).json({
         fallback: true,
-        reply: "I am currently in offline mode. For urgent clinical assistance or questions about your medicines, please speak directly to your licensed on-duty pharmacist via the Teleconsult tab or visit your nearest pharmacy branch.",
-        triageLevel: "UNASSESSED",
-        immediateAction: "Contact on-duty pharmacist directly.",
-        suggestedQuickReplies: ["Book Pharmacist Teleconsult", "Find Nearest Pharmacy", "View Health Articles"]
+        code: 'AI_NOT_CONFIGURED',
+        retryable: false,
+        error: 'AI assistance is not configured. Contact a licensed pharmacist for medicine or health questions.'
       });
     }
 
     const systemInstructions = `You are Quantum RxAI Patient Copilot, the AI Clinical Health Assistant embedded in the ZenithRx Pharmacy Management System in Uganda.
 Your primary role is to assist patients when they are confused, stuck, or need guidance on:
-1. How and when to take medications (missed doses, food/drink restrictions).
-2. Understanding prescription instructions and deciphering medical abbreviations.
-3. Checking if medications can be taken together safely or if side effects are expected.
-4. Triaging symptoms (distinguishing routine mild effects from urgent medical emergencies).
+1. General education about medicine labels and common terminology, while directing patient-specific dosing questions to a licensed pharmacist.
+2. Helping patients prepare questions for their pharmacist and understand pharmacy services.
+3. Describing general warning signs that warrant urgent professional assessment.
+4. Explaining that medicine compatibility, side effects, diagnosis and treatment require professional review with the patient's full clinical record.
 5. Offering plain English or Luganda phrasing when requested.
 
 CRITICAL CLINICAL BOUNDARIES & SAFETY RULES:
-- Never diagnose disease or prescribe controlled substances.
+- Never diagnose disease, prescribe, authorize treatment, confirm medicine compatibility, or give patient-specific dosing instructions.
 - Always provide clear, compassionate, and step-by-step guidance.
 - If symptoms indicate an emergency (e.g., chest pain radiating to arm, anaphylaxis, severe breathing difficulty, sudden facial droop, severe drug overdose), set triageLevel to 'URGENT_EMERGENCY' and instruct the patient to call emergency services or go to the nearest emergency ward immediately.
 - If symptoms suggest a drug interaction, allergic rash, or dosage ambiguity, set triageLevel to 'PHARMACIST_CONSULT_RECOMMENDED' and encourage booking a teleconsultation with a licensed pharmacist.
@@ -460,17 +449,17 @@ CRITICAL CLINICAL BOUNDARIES & SAFETY RULES:
     const contextPrompt = `Patient Context:
 - Full Name: ${patientContext.name || 'Patient'}
 - Age: ${patientContext.age || 'Not specified'}
-- Known Allergies: ${patientContext.allergies?.join(', ') || 'None reported'}
-- Active Medications: ${patientContext.activeMedications?.join(', ') || 'None active'}
-- Chronic Conditions: ${patientContext.chronicConditions?.join(', ') || 'None'}
+- Known Allergies: ${patientContext.allergies?.join(', ') || 'Not supplied to the AI'}
+- Active Medications: ${patientContext.activeMedications?.join(', ') || 'Not supplied to the AI'}
+- Chronic Conditions: ${patientContext.chronicConditions?.join(', ') || 'Not supplied to the AI'}
 
 Conversation History:
 ${history.map((h: any) => `${h.sender === 'patient' ? 'Patient' : 'AI'}: ${h.content || h.text}`).join('\n')}
 
 Current Patient Message: "${message}"`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.0-flash',
+    const response = await generateAIContent({
+      capability: 'chat',
       contents: `${systemInstructions}\n\n${contextPrompt}`,
       config: {
         responseMimeType: 'application/json',
@@ -504,13 +493,11 @@ Current Patient Message: "${message}"`;
       }
     });
 
-    const parsed = JSON.parse(response.text || '{}');
-
-    parsed.advisoryOnly=true;parsed.disclaimer='AI-generated information, not a diagnosis or professional authorization. A licensed pharmacist must review medication decisions.';
+    const parsed=validatePatientCompanionResponse(JSON.parse(response.text || '{}'));
     return res.json({ success: true, data: parsed });
   } catch (err: any) {
-    console.error(JSON.stringify({event:'server_operation_failed'}));
-    return res.status(500).json({ error: err.message || 'Failed to generate AI response' });
+    const failure = aiErrorResponse(err);
+    return res.status(failure.status).json(failure.body);
   }
 });
 
@@ -688,36 +675,6 @@ app.post('/api/files/download-url', async (req, res) => {
   }
 });
 
-// AI Endpoint: Generate Patient Counseling Leaflet
-app.post('/api/ai/counseling', async (req, res) => {
-  try {
-    const { drugName, dosage, patientName } = req.body;
-    const ai = getAIClient();
-
-    if (!ai) {
-      return res.status(503).json({ error: 'Gemini API Key missing' });
-    }
-
-    const prompt = `Generate a clear, patient-friendly medication counseling summary for ${patientName || 'the patient'} prescribed ${drugName} (${dosage}).
-Explain:
-- How and when to take it
-- Food & drink considerations (e.g. with meals, avoid alcohol)
-- What to do if a dose is missed
-- 3 key side effects to monitor
-- How to store safely at home.`;
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.6-flash',
-      contents: prompt,
-    });
-
-    return res.json({ success: true, counselingText: response.text });
-  } catch (err: any) {
-    console.error(JSON.stringify({event:'server_operation_failed'}));
-    return res.status(500).json({ error: err.message });
-  }
-});
-
 // ─── Payment Gateway (Flutterwave) Subsystem ─────────────────────────────────
 
 registerPosPaymentRoutes(app,getSupabaseAdmin);
@@ -776,8 +733,14 @@ app.post('/api/payments/webhook/flutterwave',async(req,res)=>{
 async function startServer(port = PORT) {
   app.use('/api', (_req,res)=>res.status(404).json({error:'API route not found'}));
   if (process.env.NODE_ENV !== 'production') {
+    const configuredHmrPort = Number(process.env.VITE_HMR_PORT);
+    const hmrPort = Number.isSafeInteger(configuredHmrPort) && configuredHmrPort > 0
+      ? configuredHmrPort
+      : port + 21678;
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      // Derive HMR from the HTTP port so simultaneous local pharmacy/patient
+      // processes do not all contend for Vite's middleware-mode default port.
+      server: { middlewareMode: true, hmr: { port: hmrPort } },
       appType: 'spa',
     });
     // Serve the patient React entry point at the same routes as production.
@@ -801,6 +764,7 @@ async function startServer(port = PORT) {
 
   const server = app.listen(port, HOST, () => {
     console.log(JSON.stringify({event:'server_started',port}));
+    console.log(`\nZenithRx is ready:\n  Pharmacy: http://localhost:${port}/\n  Patient:  http://localhost:${port}/patient\n`);
   });
 
   for(const signal of ['SIGTERM','SIGINT'] as const) process.once(signal,()=>{

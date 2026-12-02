@@ -10,7 +10,6 @@ import {
   ExternalLink,
   CheckCircle2,
   AlertTriangle,
-  Send,
   Eye,
   Check,
   X,
@@ -285,55 +284,32 @@ export const InviteCollaboratorPage: React.FC<InviteCollaboratorPageProps> = ({
 
           {/* Outbound Delivery Status Banner & 1-Click Dispatch */}
           <div className={`p-4 rounded-2xl border text-xs space-y-3 ${
-            createdCollaborator.emailDeliveryStatus === 'SENT'
+            createdCollaborator.emailDeliveryStatus === 'PROVIDER_ACCEPTED'
               ? 'bg-[#E8F7F0] border-[#20A66A]/40 text-[#1E744F]'
               : 'bg-amber-50 border-amber-200 text-amber-900'
           }`}>
             <div className="flex items-start justify-between gap-3 flex-wrap sm:flex-nowrap">
               <div className="flex items-start gap-2.5">
-                {createdCollaborator.emailDeliveryStatus === 'SENT' ? (
+                {createdCollaborator.emailDeliveryStatus === 'PROVIDER_ACCEPTED' ? (
                   <CheckCircle2 className="w-5 h-5 text-[#20A66A] shrink-0 mt-0.5" />
                 ) : (
                   <Mail className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
                 )}
                 <div>
                   <h4 className="font-bold text-sm">
-                    {createdCollaborator.emailDeliveryStatus === 'SENT'
-                      ? `Automated Email Successfully Transmitted via SMTP!`
-                      : `Automated Background Mailer Status: Pending SMTP in .env`}
+                    {createdCollaborator.emailDeliveryStatus === 'PROVIDER_ACCEPTED'
+                      ? `Email accepted by the configured provider`
+                      : `Invitation created; email delivery failed`}
                   </h4>
                   <p className="text-[11px] mt-0.5 opacity-90 leading-relaxed">
-                    {createdCollaborator.emailDeliveryStatus === 'SENT'
-                      ? `An official appointment invitation was dispatched over the wire directly to ${createdCollaborator.email}.`
-                      : `ZenithRx running on local development does not yet have outbound SMTP credentials (e.g. Gmail App Password) configured in your .env file. You can dispatch the invitation to ${createdCollaborator.email} immediately in 1 click using the buttons below:`}
+                    {createdCollaborator.emailDeliveryStatus === 'PROVIDER_ACCEPTED'
+                      ? `The email provider accepted the invitation for ${createdCollaborator.email}. Inbox delivery is not independently confirmed.`
+                      : createdCollaborator.emailDeliveryMessage || `The invitation is saved, but the email provider did not accept the message.`}
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
-                <a
-                  href={`mailto:${createdCollaborator.email}?subject=${encodeURIComponent(emailPreview.subject)}&body=${encodeURIComponent(
-                    `Dear ${createdCollaborator.fullName},\n\nYou have been officially appointed as ${createdCollaborator.role} (${createdCollaborator.domainScope}) on the ZenithRx Enterprise Pharmacy Management System by ${createdCollaborator.grantedBy}.\n\nPlease accept your invitation and configure your password here:\n${getCollaboratorAcceptanceUrl(createdCollaborator.invitationToken || '')}\n\nSecurity Token: ${createdCollaborator.invitationToken}\nAppointment Expiry: ${new Date(createdCollaborator.expiresAt).toLocaleDateString()}\n\nAuthorized Controls & Powers:\n${emailPreview.accessRightsDescription.join('\n')}\n\nNational Drug Authority (NDA) Uganda Statutory Compliance Notice.`
-                  )}`}
-                  className="px-4 py-2 bg-[#2F80C9] hover:bg-blue-700 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition shadow-xs w-full sm:w-auto"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>Send in Gmail / Mail App</span>
-                </a>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleCopy(
-                      `Subject: ${emailPreview.subject}\n\nDear ${createdCollaborator.fullName},\n\nYou have been officially appointed as ${createdCollaborator.role} (${createdCollaborator.domainScope}) on ZenithRx by ${createdCollaborator.grantedBy}.\n\nAccept your appointment and set your password here:\n${getCollaboratorAcceptanceUrl(createdCollaborator.invitationToken || '')}\n\nToken: ${createdCollaborator.invitationToken}\nValid Until: ${new Date(createdCollaborator.expiresAt).toLocaleDateString()}\n\nAuthorized Powers:\n${emailPreview.accessRightsDescription.join('\n')}`
-                    )
-                  }
-                  className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-800 font-bold rounded-xl text-xs border border-slate-200 transition flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Copy Email Text</span>
-                </button>
-              </div>
+              <p className="text-[11px] max-w-sm">Use the recorded server delivery action. If delivery fails, use the dedicated secure-link control above according to your organization’s approved channel.</p>
             </div>
           </div>
 

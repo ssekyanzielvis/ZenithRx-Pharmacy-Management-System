@@ -2,7 +2,7 @@
 
 Generated from isolated PostgreSQL after complete migration replay. Auth platform contract shims are used; this is not a deployed Supabase project. Contains schema metadata only.
 
-171 tables; 2602 constraints; 496 indexes; 615 policies; 23 security-definer routines.
+173 tables; 2639 constraints; 504 indexes; 615 policies; 24 security-definer routines.
 
 ## Tables and RLS
 
@@ -33,6 +33,8 @@ Generated from isolated PostgreSQL after complete migration replay. Auth platfor
 | clinical_review_audit_log | true | 5 |
 | clinical_safety_analytics | true | 4 |
 | collaborator_grants | true | 4 |
+| collaborator_invitation_events | true | 0 |
+| collaborator_invitations | true | 0 |
 | controlled_dispensing_register | true | 4 |
 | controlled_stock_reconciliation | true | 4 |
 | controlled_substance_master | true | 4 |
@@ -251,6 +253,14 @@ CREATE UNIQUE INDEX clinical_review_audit_log_pkey ON public.clinical_review_aud
 CREATE INDEX idx_clinical_audit_rx ON public.clinical_review_audit_log USING btree (prescription_id);
 CREATE UNIQUE INDEX clinical_safety_analytics_pkey ON public.clinical_safety_analytics USING btree (id);
 CREATE UNIQUE INDEX collaborator_grants_pkey ON public.collaborator_grants USING btree (id);
+CREATE INDEX collaborator_invitation_events_invitation_idx ON public.collaborator_invitation_events USING btree (invitation_id, occurred_at DESC);
+CREATE UNIQUE INDEX collaborator_invitation_events_pkey ON public.collaborator_invitation_events USING btree (id);
+CREATE UNIQUE INDEX collaborator_invitations_current_email_uq ON public.collaborator_invitations USING btree (lower(email)) WHERE (status = ANY (ARRAY['INVITATION_PENDING'::text, 'ACCEPTING'::text, 'ACTIVE'::text, 'SUSPENDED'::text]));
+CREATE INDEX collaborator_invitations_expiry_idx ON public.collaborator_invitations USING btree (invitation_expires_at) WHERE (status = 'INVITATION_PENDING'::text);
+CREATE UNIQUE INDEX collaborator_invitations_pkey ON public.collaborator_invitations USING btree (id);
+CREATE INDEX collaborator_invitations_tenant_status_idx ON public.collaborator_invitations USING btree (tenant_id, status, created_at DESC);
+CREATE UNIQUE INDEX collaborator_invitations_token_hash_key ON public.collaborator_invitations USING btree (token_hash);
+CREATE INDEX collaborator_invitations_user_idx ON public.collaborator_invitations USING btree (user_id) WHERE (user_id IS NOT NULL);
 CREATE UNIQUE INDEX controlled_dispensing_register_pkey ON public.controlled_dispensing_register USING btree (id);
 CREATE UNIQUE INDEX controlled_dispensing_register_sequential_reg_number_key ON public.controlled_dispensing_register USING btree (sequential_reg_number);
 CREATE INDEX idx_controlled_reg_batch ON public.controlled_dispensing_register USING btree (batch_number);
@@ -5629,6 +5639,15 @@ CREATE UNIQUE INDEX users_pkey ON public.users USING btree (id);
     "security_definer": true,
     "settings": [
       "search_path=pg_catalog"
+    ],
+    "privileges": "{postgres=X/postgres}"
+  },
+  {
+    "proname": "audit_collaborator_invitation_change",
+    "arguments": "",
+    "security_definer": true,
+    "settings": [
+      "search_path=pg_catalog, public"
     ],
     "privileges": "{postgres=X/postgres}"
   },

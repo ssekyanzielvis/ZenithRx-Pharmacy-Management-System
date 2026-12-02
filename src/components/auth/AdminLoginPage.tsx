@@ -6,12 +6,10 @@ import {
   Zap,
   Loader2,
   AlertCircle,
-  KeyRound,
   Eye,
   EyeOff,
   ArrowLeft,
   Building2,
-  Fingerprint,
   CheckCircle2,
   Server,
   Layers,
@@ -40,8 +38,6 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [mfaCode, setMfaCode] = useState('');
-  const [showMfaInput, setShowMfaInput] = useState(false);
 
   const handleAdminSignIn = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -204,7 +200,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
 
         <div>
           <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5">
-            Admin Master Password
+            Password
           </label>
           <div className="relative">
             <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -225,34 +221,6 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
               {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
           </div>
-        </div>
-
-        {/* Security Dual-Factor Simulator */}
-        <div className="pt-1">
-          <div className="flex items-center justify-between text-xs mb-1.5">
-            <span className="font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-              <Fingerprint className="w-3.5 h-3.5 text-indigo-500" /> 2FA Security Token
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowMfaInput(!showMfaInput)}
-              className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-semibold cursor-pointer"
-            >
-              {showMfaInput ? 'Hide OTP Field' : 'Token: 849201 (Simulated)'}
-            </button>
-          </div>
-          {showMfaInput && (
-            <div className="relative">
-              <KeyRound className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                placeholder="6-digit hardware token"
-                value={mfaCode}
-                onChange={(e) => setMfaCode(e.target.value)}
-                className="w-full pl-10 pr-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white font-mono tracking-widest outline-none focus:border-emerald-500"
-              />
-            </div>
-          )}
         </div>
 
         <button

@@ -4,9 +4,15 @@ export const requestTelemetry:RequestHandler=(req,res,next)=>{
  const requestId=crypto.randomUUID(),started=Date.now();
  res.setHeader('X-Request-Id',requestId);
  if(req.path.startsWith('/api/'))res.setHeader('Cache-Control','no-store');
- res.once('finish',()=>console.log(JSON.stringify({event:'http_request',requestId,method:req.method,
-  // Matched route templates exclude patient identifiers, tokens and query strings.
-  route:typeof req.route?.path==='string'?req.route.path:'unmatched',status:res.statusCode,durationMs:Date.now()-started})));
+ res.once('finish',()=>{
+  const isApi=req.path.startsWith('/api/');
+  // Successful Vite modules and frontend navigation are intentionally omitted. They are
+  // high-volume development traffic, not API operations or route failures.
+  if(!isApi&&res.statusCode<400)return;
+  console.log(JSON.stringify({event:'http_request',requestId,method:req.method,
+   // Matched route templates exclude patient identifiers, tokens and query strings.
+   route:typeof req.route?.path==='string'?req.route.path:(isApi?'api_unmatched':'frontend_error'),status:res.statusCode,durationMs:Date.now()-started}));
+ });
  next();
 };
 export function installHealth(app:Express,probe:()=>Promise<boolean>){

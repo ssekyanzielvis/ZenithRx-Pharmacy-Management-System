@@ -247,6 +247,9 @@ export interface TabAccessCheckResult {
 export const canUserAccessTab = (
   user: {
     isSuperAdmin?: boolean;
+    isPlatformAdmin?: boolean;
+    domainScope?: string;
+    adminPermissions?: string[];
     rankRole?: string;
     accessRights?: Partial<UserAccessRights>;
   } | null | undefined,
@@ -260,6 +263,25 @@ export const canUserAccessTab = (
   }
 
   const isSuperAdminUser = user.isSuperAdmin === true || user.rankRole === 'Super Admin';
+  const isPlatformAdminUser = user.isPlatformAdmin === true && ['Domain Admin','Admin Collaborator'].includes(user.rankRole || '');
+
+  if (isPlatformAdminUser) {
+    if (PATIENT_SYSTEM_TABS.includes(tab) || PHARMACY_OPERATIONS_TABS.includes(tab)) return {allowed:false,domainType:PATIENT_SYSTEM_TABS.includes(tab)?'PATIENT_SYSTEM':'PHARMACY_OPERATIONS',reason:'Delegated platform administrators cannot access patient records or pharmacy operations.'};
+    if (tab === 'overview' || tab === 'adminControlPlane') return {allowed:true,domainType:'SYSTEM_ADMIN'};
+    const permissions=new Set(user.adminPermissions || []);
+    const permissionTabs:Record<string,string[]>= {
+      tenantOnboarding:['adminPharmacyRegistry','tenancy'],
+      tierManagement:['adminPackages','adminBilling','adminRevenueLedger'],
+      policyConfiguration:['adminPolicies'],
+      dispensingOverrides:['adminMedicineCatalogue','adminPharmacistVerification'],
+      posSettings:[],
+      aiSafetyControls:['adminHealthEducation','adminOCR'],
+      collaboratorManagement:['adminDelegated','adminInviteCollaborator','adminMatrix'],
+      complianceExport:['adminIncidents','adminDualControl','audit','backupDisasterRecovery','securityHardening','dataPrivacy'],
+    };
+    const allowed=[...permissions].some(permission=>permissionTabs[permission]?.includes(tab));
+    return allowed?{allowed:true,domainType:'SYSTEM_ADMIN'}:{allowed:false,domainType:'SYSTEM_ADMIN',reason:'This platform module is outside your delegated scope.',requiredPermission:'A matching delegated platform permission'};
+  }
 
   // ─── RULE 1: SYSTEM ADMINISTRATOR DOMAIN BOUNDARY ──────────────────────────
   if (isSuperAdminUser) {

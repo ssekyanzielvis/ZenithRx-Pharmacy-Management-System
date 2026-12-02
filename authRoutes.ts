@@ -17,11 +17,11 @@ import type { Express, NextFunction, Request, Response } from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type User } from '@supabase/supabase-js';
 import { supabaseIdentity, trustedGrant, type IdentityProvider } from './securityIdentity';
 export let identityProvider: IdentityProvider = supabaseIdentity;
 
-export type Role = 'patient' | 'staff' | 'quantum_admin';
+export type Role = 'patient' | 'staff' | 'quantum_admin' | 'platform_admin';
 
 
 export interface AuthClaims {
@@ -32,6 +32,8 @@ export interface AuthClaims {
   tenantId?: string;
   version?: number;
   rankRole?: string;
+  domainScope?: string;
+  adminPermissions?: string[];
   jti?: string;
   v?: number;
   iat: number;
@@ -85,7 +87,7 @@ export function verifyToken(token: string | undefined, secret?: string): AuthCla
   try {
     const claims = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as AuthClaims;
     const now = Math.floor(Date.now() / 1000);
-    if (claims.v !== 2 || typeof claims.sub !== 'string' || !claims.sub || !['patient','staff','quantum_admin'].includes(claims.role) || !Number.isFinite(claims.exp) || !Number.isFinite(claims.iat) || claims.exp <= now || claims.iat > now + 30 || claims.iat < Number(process.env.AUTH_MIN_ISSUED_AT || 0) || typeof claims.jti !== 'string' || revokedSessions.has(claims.jti)) return null;
+    if (claims.v !== 2 || typeof claims.sub !== 'string' || !claims.sub || !['patient','staff','quantum_admin','platform_admin'].includes(claims.role) || !Number.isFinite(claims.exp) || !Number.isFinite(claims.iat) || claims.exp <= now || claims.iat > now + 30 || claims.iat < Number(process.env.AUTH_MIN_ISSUED_AT || 0) || typeof claims.jti !== 'string' || revokedSessions.has(claims.jti)) return null;
     return claims;
   } catch {
     return null;
@@ -110,7 +112,7 @@ export async function validateClaims(claims: AuthClaims | null): Promise<AuthCla
   if (!claims || !claims.jti || revokedSessions.has(claims.jti) || claims.exp <= Date.now()/1000) return null;
   if (claims.role === 'patient') {const account=await patientStore.get(claims.sub);return account?.active && account.session_version===claims.version?claims:null;}
   const grant = trustedGrant(await identityProvider.getUser(claims.sub));
-  return grant && grant.role === claims.role && grant.version === claims.version && grant.tenant_id === claims.tenantId && grant.rank_role === claims.rankRole ? claims : null;
+  return grant && grant.role === claims.role && grant.version === claims.version && grant.tenant_id === claims.tenantId && grant.rank_role === claims.rankRole && grant.domain_scope === claims.domainScope && JSON.stringify(grant.permissions || []) === JSON.stringify(claims.adminPermissions || []) ? claims : null;
 }
 export async function claimsFromRequest(req: Request): Promise<AuthClaims | null> {
   const header = req.headers.authorization;
@@ -273,7 +275,63 @@ export function registerAuthRoutes(app: Express, provider: IdentityProvider = su
     return res.json({ success: true, id: data.id });
   });
 
-  const patientHandler=(fn:(req:Request,res:Response)=>Promise<unknown>)=>async(req:Request,res:Response)=>{try{await fn(req,res);}catch(error:any){res.status(error?.code==='23505'?409:503).json({error:error?.code==='23505'?'Account already exists or requires reviewed migration. Sign in or request account recovery.':'Patient identity storage unavailable. No operation was confirmed.'});}};
+  app.post('/api/pharmacies/:id/approve', requireAuth('quantum_admin'), async (req, res) => {
+    const sb = getSb();
+    if (!sb) return res.status(503).json({error:'Registry database is not configured.'});
+    const pharmacyId = str(req.params.id, 80);
+    if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(pharmacyId)) return res.status(400).json({error:'Valid pharmacy registration required.'});
+    const {data:pharmacy,error:readError}=await sb.from('certified_pharmacies')
+      .select('id,pharmacy_name,contact_email,approval_status').eq('id',pharmacyId).maybeSingle();
+    if(readError || !pharmacy)return res.status(404).json({error:'Pharmacy registration was not found.'});
+    if(pharmacy.approval_status==='Approved')return res.status(409).json({error:'Pharmacy registration is already approved.'});
+
+    let owner:User|null=null;
+    for(let page=1;page<=10 && !owner;page++){
+      const listed=await sb.auth.admin.listUsers({page,perPage:1000});
+      if(listed.error)return res.status(503).json({error:'Verified owner identity lookup is unavailable.'});
+      owner=(listed.data.users as User[]).find((user:User)=>user.email?.toLowerCase()===String(pharmacy.contact_email).toLowerCase()) || null;
+      if(listed.data.users.length<1000)break;
+    }
+    if(!owner)return res.status(409).json({error:'The registered owner has not created an identity account.'});
+    if(!owner.email_confirmed_at)return res.status(409).json({error:'The registered owner must verify the email address before approval.'});
+    if(owner.user_metadata?.requested_pharmacy_id!==pharmacyId)return res.status(409).json({error:'The verified identity is not bound to this pharmacy registration. Manual identity review is required.'});
+
+    const grant={version:1,role:'staff' as const,tenant_id:pharmacyId,rank_role:'Pharmacy Owner',active:true};
+    try{
+      await identityProvider.setGrant(owner.id,grant);
+      const reviewedAt=new Date().toISOString();
+      const {data:approved,error:updateError}=await sb.from('certified_pharmacies').update({approval_status:'Approved',reviewed_by:req.auth!.sub,reviewed_at:reviewedAt,admin_notes:str(req.body?.notes,1000)||'Approved after verified identity and regulatory review.'}).eq('id',pharmacyId).neq('approval_status','Approved').select('id,pharmacy_name,contact_email,approval_status').single();
+      if(updateError || !approved){
+        await identityProvider.setGrant(owner.id,{...grant,version:2,active:false}).catch(()=>undefined);
+        return res.status(409).json({error:'Approval could not be committed. Owner access remains inactive.'});
+      }
+      const tenantUpdate=await sb.from('tenants').update({nda_verified:true,billing_status:'active'}).eq('id',pharmacyId);
+      if(tenantUpdate.error){
+        await identityProvider.setGrant(owner.id,{...grant,version:2,active:false}).catch(()=>undefined);
+        await sb.from('certified_pharmacies').update({approval_status:'Under Regulatory Review',admin_notes:'Tenant activation failed; owner grant was revoked pending reconciliation.'}).eq('id',pharmacyId);
+        return res.status(503).json({error:'Tenant activation failed. Owner access remains inactive pending reconciliation.'});
+      }
+      securityAudit('PHARMACY_OWNER_APPROVED',req.auth!.sub,'allowed');
+      return res.json({success:true,pharmacy:approved,message:'Pharmacy approved. The verified owner can now sign in.'});
+    }catch{
+      securityAudit('PHARMACY_OWNER_APPROVAL_FAILED',req.auth!.sub,'failed');
+      return res.status(503).json({error:'Verified owner access could not be activated.'});
+    }
+  });
+
+  const patientHandler=(fn:(req:Request,res:Response)=>Promise<unknown>)=>async(req:Request,res:Response)=>{
+    try{await fn(req,res);}
+    catch(error:any){
+      const code=typeof error?.code==='string'?error.code:'IDENTITY_BACKEND_UNAVAILABLE';
+      // Record only the database category. Provider messages can contain submitted values.
+      console.error(JSON.stringify({event:'patient_identity_operation_failed',code}));
+      const duplicate=code==='23505';
+      const diagnostic=IS_PROD?'':` Diagnostic code: ${code}.`;
+      res.status(duplicate?409:503).json({error:(duplicate
+        ?'Account already exists or requires reviewed migration. Sign in or request account recovery.'
+        :'Patient identity operation was rejected by the configured database. No operation was confirmed.')+diagnostic});
+    }
+  };
   const session=(account:any)=>({success:true,token:signToken({sub:account.subject,role:'patient',version:account.session_version,name:account.profile.fullName},PATIENT_TTL),patient:account.profile});
   const passwordValid=(p:unknown):p is string=>typeof p==='string'&&p.length>=8&&p.length<=128&&/[A-Za-z]/.test(p)&&/\d/.test(p);
   app.post('/api/auth/patient/register',patientHandler(async(req,res)=>{
@@ -328,10 +386,10 @@ export function registerAuthRoutes(app: Express, provider: IdentityProvider = su
         securityAudit('EXCHANGE_DENIED');
         return res.status(403).json({error:'Verified email and approved account access are required. Contact your administrator.'});
       }
-      const claims = {sub:user.id, role:grant.role, tenantId:grant.tenant_id, rankRole:grant.rank_role, version:grant.version, name:user.user_metadata?.full_name || user.email};
+      const claims = {sub:user.id, role:grant.role, tenantId:grant.tenant_id, rankRole:grant.rank_role, domainScope:grant.domain_scope, adminPermissions:grant.permissions || [], version:grant.version, name:user.user_metadata?.full_name || user.email};
       const ttl = 15 * 60;
       securityAudit('SESSION_ISSUED',user.id,'allowed');
-      return res.json({success:true, token:signToken(claims,ttl), role:grant.role, expiresAt:new Date(Date.now()+ttl*1000).toISOString(), claims, profile:{id:user.id,email:user.email,fullName:claims.name,rankRole:grant.rank_role,tenantId:grant.tenant_id || '',isSuperAdmin:grant.role==='quantum_admin',isOwner:grant.rank_role==='Pharmacy Owner',isEmailVerified:true}});
+      return res.json({success:true, token:signToken(claims,ttl), role:grant.role, expiresAt:new Date(Date.now()+ttl*1000).toISOString(), claims, profile:{id:user.id,email:user.email,fullName:claims.name,rankRole:grant.rank_role,tenantId:grant.tenant_id || '',domainScope:grant.domain_scope,adminPermissions:grant.permissions || [],isPlatformAdmin:grant.role==='platform_admin',isSuperAdmin:grant.role==='quantum_admin',isOwner:grant.rank_role==='Pharmacy Owner',isEmailVerified:true}});
     } catch { return res.status(503).json({error:'Identity verification unavailable'}); }
   });
   app.post('/api/auth/staff/demo', (_req,res)=>res.status(404).json({error:'Not found'}));

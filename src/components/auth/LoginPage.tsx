@@ -56,6 +56,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [verificationRecoverySubmitting, setVerificationRecoverySubmitting] = useState(false);
   const [magicSent, setMagicSent] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -111,6 +112,25 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       /* error set in hook */
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleVerificationRecovery = async () => {
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail) {
+      setLocalError('Enter the email address you registered before requesting verification.');
+      return;
+    }
+    setLocalError(null);
+    auth.clearError();
+    setVerificationRecoverySubmitting(true);
+    try {
+      await auth.resendVerificationEmail(normalizedEmail);
+      auth.setPendingEmailVerification(normalizedEmail);
+    } catch (error: any) {
+      setLocalError(error?.message || 'A verification email could not be sent. Check the address and try again shortly.');
+    } finally {
+      setVerificationRecoverySubmitting(false);
     }
   };
 
@@ -177,9 +197,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
           {/* Error Alert */}
           {(localError || auth.error) && (
-            <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-300 text-xs flex items-start gap-2.5 mb-4">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
-              <p className="leading-snug">{localError || auth.error}</p>
+            <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-300 text-xs mb-4" role="alert">
+              <div className="flex items-start gap-2.5"><AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" /><p className="leading-snug">{localError || auth.error}</p></div>
+              <button type="button" onClick={handleVerificationRecovery} disabled={verificationRecoverySubmitting} className="mt-3 rounded-lg border border-rose-300 dark:border-rose-700 px-3 py-2 font-bold hover:bg-rose-100 dark:hover:bg-rose-900 disabled:opacity-60">
+                {verificationRecoverySubmitting ? 'Sending verification email…' : 'Verify email / resend confirmation'}
+              </button>
             </div>
           )}
 
@@ -554,9 +576,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
               {/* Error Alert */}
               {(localError || auth.error) && (
-                <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-700/80 text-rose-800 dark:text-rose-200 text-xs flex items-start gap-2.5 mb-5 animate-in fade-in">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
-                  <p className="leading-snug">{localError || auth.error}</p>
+                <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-700/80 text-rose-800 dark:text-rose-200 text-xs mb-5 animate-in fade-in" role="alert">
+                  <div className="flex items-start gap-2.5"><AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" /><p className="leading-snug">{localError || auth.error}</p></div>
+                  <button type="button" onClick={handleVerificationRecovery} disabled={verificationRecoverySubmitting} className="mt-3 rounded-lg border border-rose-300 dark:border-rose-700 px-3 py-2 font-bold hover:bg-rose-100 dark:hover:bg-rose-900 disabled:opacity-60">
+                    {verificationRecoverySubmitting ? 'Sending verification email…' : 'Verify email / resend confirmation'}
+                  </button>
                 </div>
               )}
 

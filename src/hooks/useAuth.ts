@@ -12,6 +12,8 @@ import { AUTH_CHANGE_EVENT, clearAuthToken, getAuthRole, getAuthToken, postJson,
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import type { SubscriptionStatus, BillingCycle, UserRoleRank, TierName } from '../types';
 import { getDefaultRightsForRole } from '../lib/rolePermissions';
+import { requiresEmailConfirmation } from '../lib/authErrors';
+import { restoreProviderSession } from '../services/authCallback';
 import {
   pharmacyRegistrationService,
   CertifiedPharmacyEntity,
@@ -32,6 +34,9 @@ export interface AuthUser {
   psuRegNo?: string;
   isOwner: boolean;
   isSuperAdmin: boolean;
+  isPlatformAdmin?: boolean;
+  domainScope?: string;
+  adminPermissions?: string[];
   isEmailVerified: boolean;
   pharmacyApprovalStatus: PharmacyApprovalStatus;
   accessRights: {
@@ -78,6 +83,12 @@ export interface UseAuthReturn {
 }
 
 export const DEMO_LOGIN_ENABLED = false;
+
+const getAuthConfirmationUrl = (): string => {
+  if (typeof window === 'undefined') return '/auth/confirm';
+  return new URL('/auth/confirm', window.location.origin).toString();
+};
+
 export function useAuth(): UseAuthReturn {
   const [session,setSession]=useState<Session|null>(null);
   const [user,setUser]=useState<AuthUser|null>(null);
@@ -107,11 +118,24 @@ export function useAuth(): UseAuthReturn {
   },[]);
   useEffect(()=>{
     let active=true;
-    const restore=(s:Session|null)=>{ if(active) void establish(s).catch(e=>{if(active)setError(e.message);}); };
+    let initialized=false;
+    const restore=(s:Session|null)=>{ if(active) void establish(s).catch(e=>{if(active){setError(e.message);setLoading(false);}}); };
     if(!supabase) {setLoading(false);return;}
-    void supabase.auth.getSession().then(({data})=>restore(data.session));
+    void restoreProviderSession(supabase,window.location.href).then(s=>{
+      if(!active)return;
+      initialized=true;
+      if(s?.user.email_confirmed_at)setPendingEmailVerification(null);
+      // Remove credentials from the address bar only after provider verification.
+      if(s && window.location.pathname==='/auth/confirm')window.history.replaceState(window.history.state,'','/auth/confirm');
+      restore(s);
+    }).catch(()=>{
+      if(!active)return;
+      initialized=true;
+      setError('The identity service could not complete the email callback. Sign in with your email and password to check your verification and account access.');
+      setLoading(false);
+    });
     // Defer SDK work outside the auth callback to avoid locking the Supabase session mutex.
-    const {data}=supabase.auth.onAuthStateChange((_event,s)=>{setTimeout(()=>restore(s),0);});
+    const {data}=supabase.auth.onAuthStateChange((_event,s)=>{if(initialized)setTimeout(()=>restore(s),0);});
     const timer=setInterval(()=>{void supabase!.auth.getSession().then(({data})=>restore(data.session));},5*60*1000);
     const changed=()=>{if(!getAuthToken())setUser(null);};
     window.addEventListener(AUTH_CHANGE_EVENT,changed);
@@ -121,7 +145,14 @@ export function useAuth(): UseAuthReturn {
     setError(null);
     try {
       if(!supabase)throw new Error('Identity service is not configured');
-      const {data,error}=await supabase.auth.signInWithPassword({email:email.trim(),password});
+      const normalizedEmail=email.trim().toLowerCase();
+      const {data,error}=await supabase.auth.signInWithPassword({email:normalizedEmail,password});
+      if(requiresEmailConfirmation(error)){
+        setPendingEmailVerification(normalizedEmail);
+        const resent=await supabase.auth.resend({type:'signup',email:normalizedEmail,options:{emailRedirectTo:getAuthConfirmationUrl()}});
+        if(resent.error)setError('Your email still requires verification, but a new message could not be sent. Use Resend Email on the verification page.');
+        return;
+      }
       if(error || !data.session)throw new Error('Invalid email or password');
       await establish(data.session);
     } catch(e:any) {setError(e.message);throw e;}
@@ -129,14 +160,14 @@ export function useAuth(): UseAuthReturn {
   const registerCertifiedPharmacy=useCallback(async(data:PharmacyRegistrationInput,password:string)=>{
     if(!supabase)throw new Error('Identity service is not configured');
     const pharmacy=await pharmacyRegistrationService.registerPharmacy(data);
-    const {error}=await supabase.auth.signUp({email:data.contactEmail,password,options:{data:{full_name:data.supervisingPharmacistName,phone:data.contactPhone,requested_pharmacy_id:pharmacy.id}}});
+    const {error}=await supabase.auth.signUp({email:data.contactEmail,password,options:{emailRedirectTo:getAuthConfirmationUrl(),data:{full_name:data.supervisingPharmacistName,phone:data.contactPhone,requested_pharmacy_id:pharmacy.id}}});
     if(error)throw error;
     setPendingEmailVerification(data.contactEmail);
     return {needsEmailVerification:true,email:data.contactEmail,pharmacy};
   },[]);
   const signUp=useCallback(async(email:string,password:string,fullName:string,phone:string)=>{
     if(!supabase)throw new Error('Identity service is not configured');
-    const {error}=await supabase.auth.signUp({email,password,options:{data:{full_name:fullName,phone}}});
+    const {error}=await supabase.auth.signUp({email,password,options:{emailRedirectTo:getAuthConfirmationUrl(),data:{full_name:fullName,phone}}});
     if(error)throw error;
     setPendingEmailVerification(email);
   },[]);
@@ -149,11 +180,11 @@ export function useAuth(): UseAuthReturn {
   },[establish]);
   const resendVerificationEmail=useCallback(async(email:string)=>{
     if(!supabase)throw new Error('Identity service is not configured');
-    const {error}=await supabase.auth.resend({type:'signup',email});if(error)throw error;
+    const {error}=await supabase.auth.resend({type:'signup',email,options:{emailRedirectTo:getAuthConfirmationUrl()}});if(error)throw error;
   },[]);
   const sendMagicLink=useCallback(async(email:string)=>{
     if(!supabase)throw new Error('Identity service is not configured');
-    const {error}=await supabase.auth.signInWithOtp({email,options:{shouldCreateUser:false,emailRedirectTo:window.location.origin}});if(error)throw error;
+    const {error}=await supabase.auth.signInWithOtp({email,options:{shouldCreateUser:false,emailRedirectTo:getAuthConfirmationUrl()}});if(error)throw error;
   },[]);
   const signOut=useCallback(async()=>{
     ++generation.current;

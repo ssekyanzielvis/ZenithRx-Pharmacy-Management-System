@@ -52,7 +52,7 @@ async function callAuth(
 ): Promise<AuthResult> {
   try {
     const { ok, data } = await postJson(url, body);
-    if (ok && data?.token && data?.patient) return startSession(data);
+    if (ok && data?.token && data?.patient) return await startSession(data);
     if (data?.error) return { success: false, error: data.error };
 
     return { success: false, error: fallbackError };

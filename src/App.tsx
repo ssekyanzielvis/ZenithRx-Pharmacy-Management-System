@@ -164,7 +164,7 @@ export default function App() {
 
     // Priority 1: Direct action hashes
     if (hash.includes('invite-collaborator') || hash.includes('invitecollaborator') || path.includes('admininvitecollaborator')) return 'adminInviteCollaborator';
-    if (hash.includes('accept-invite') || hash.includes('token=')) return 'adminDelegated';
+    if (hash.includes('accept-invite') || hash.includes('token=inv-')) return 'adminDelegated';
 
     // Priority 2: Specific Admin modules
     if (path.includes('adminquantumworkbench') || path.includes('quantum')) return 'adminQuantumWorkbench';
@@ -215,7 +215,7 @@ export default function App() {
   const {screen:activeTab,navigate:setActiveTab,back:goBack} = useScreenNavigation<ModuleTab>('pharmacy',getInitialTab,'overview',tab=>`/${tab}`);
   const [showLanding, setShowLanding]     = useState<boolean>(() => {
     const p = (window.location.pathname + window.location.hash + window.location.search).toLowerCase();
-    if (p.includes('app') || p.includes('accept-invite') || p.includes('token=') || p.includes('invite') || p.includes('admin')) return false;
+    if (p.includes('app') || p.includes('accept-invite') || p.includes('auth/confirm') || p.includes('token=') || p.includes('invite') || p.includes('admin')) return false;
     return true;
   });
   const [showPromoFlyer, setShowPromoFlyer] = useState<boolean>(false);
@@ -252,7 +252,7 @@ export default function App() {
 
     const handleLocationChange = () => {
       const p = (window.location.pathname + window.location.hash + window.location.search).toLowerCase();
-      if (p.includes('invite') || p.includes('admin') || p.includes('app') || p.includes('accept-invite')) {
+      if (p.includes('invite') || p.includes('admin') || p.includes('app') || p.includes('auth/confirm') || p.includes('accept-invite')) {
         setShowLanding(false);
       }
 
@@ -357,6 +357,37 @@ export default function App() {
     );
   }
 
+  const confirmationSearch = new URLSearchParams(window.location.search);
+  const confirmationHash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  const confirmationErrorCode = confirmationSearch.get('error_code') || confirmationHash.get('error_code');
+  const confirmationErrorDescription = confirmationSearch.get('error_description') || confirmationHash.get('error_description');
+  const isAuthConfirmationRoute =
+    window.location.pathname.toLowerCase().includes('/auth/confirm') ||
+    Boolean(confirmationErrorCode || confirmationSearch.get('error') || confirmationHash.get('error'));
+  const confirmationErrorMessage = confirmationErrorCode === 'otp_expired'
+    ? 'This email confirmation link is invalid or has expired. Return to sign in, choose Verify email / resend confirmation, and use only the newest email.'
+    : confirmationErrorDescription?.replace(/\+/g, ' ') || auth.error;
+  const confirmationSucceeded = Boolean(auth.session?.user.email_confirmed_at && !confirmationErrorCode && !confirmationSearch.get('error') && !confirmationHash.get('error'));
+
+  if (isAuthConfirmationRoute && !auth.user) {
+    return (
+      <main className="min-h-screen bg-[#070F1C] flex items-center justify-center p-4">
+        <section className={`w-full max-w-lg rounded-3xl border bg-[#132032] p-7 text-center shadow-2xl ${confirmationSucceeded?'border-emerald-500/40':'border-rose-500/30'}`} aria-labelledby="confirmation-title">
+          <div className={`mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl text-2xl ${confirmationSucceeded?'bg-emerald-500/15 text-emerald-300':'bg-rose-500/15 text-rose-300'}`} aria-hidden="true">{confirmationSucceeded?'✓':'!'}</div>
+          <h1 id="confirmation-title" className="text-2xl font-black text-white">{confirmationSucceeded?'Email address verified':'Email confirmation was not completed'}</h1>
+          <p className="mt-3 text-sm leading-relaxed text-slate-300">
+            {confirmationSucceeded
+              ? 'Your email is confirmed. Your pharmacy registration is now pending platform administrator review. After approval, return to sign in with the same email and password.'
+              : confirmationErrorMessage || 'No verified session was restored from this link. Your email may already be confirmed. Sign in with your email and password to continue; request another confirmation only if sign-in says your email is unverified.'}
+          </p>
+          <button type="button" onClick={() => { void auth.signOut().finally(()=>{window.history.replaceState({}, '', '/');window.location.reload();}); }} className="mt-6 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white hover:bg-emerald-500 focus:outline-none focus:ring-4 focus:ring-emerald-400/40">
+            Return to ZenithRx sign in
+          </button>
+        </section>
+      </main>
+    );
+  }
+
   // ─── Dedicated Delegated Collaborator Invitation Acceptance Page ─────────
   const isAcceptingInviteRoute =
     window.location.pathname.toLowerCase().includes('accept-invite') ||
@@ -386,7 +417,7 @@ export default function App() {
     window.location.pathname.toLowerCase().includes('admin') ||
     window.location.hash.toLowerCase().includes('admin');
 
-  if (isVisitingAdminRoute && (!auth.user || !auth.user.isSuperAdmin)) {
+  if (isVisitingAdminRoute && (!auth.user || (!auth.user.isSuperAdmin && !auth.user.isPlatformAdmin))) {
     return (
       <><div className="p-3"><BackButton onBack={handleGoBack}/></div><AdminLoginPage
         auth={auth}
@@ -412,7 +443,7 @@ export default function App() {
   // ─── Pending Pharmacy Regulatory Approval Gate ─────────────────────────
   if (
     auth.user &&
-    !auth.user.isSuperAdmin &&
+    !auth.user.isSuperAdmin && !auth.user.isPlatformAdmin &&
     auth.user.pharmacyApprovalStatus &&
     auth.user.pharmacyApprovalStatus !== 'Approved'
   ) {
@@ -486,7 +517,7 @@ export default function App() {
   }
 
   // ─── Subscription Gate ───────────────────────────────────────────────────
-  if (auth.user.subscriptionStatus !== 'active' && !auth.user.isSuperAdmin) {
+  if (auth.user.subscriptionStatus !== 'active' && !auth.user.isSuperAdmin && !auth.user.isPlatformAdmin) {
     return <><div className="p-3"><BackButton onBack={handleGoBack}/></div><SubscriptionPage auth={auth}/></>;
   }
 

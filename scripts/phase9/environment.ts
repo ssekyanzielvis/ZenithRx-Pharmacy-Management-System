@@ -12,6 +12,7 @@ export function validateEnvironment(env:Record<string,string|undefined>){
  if(publicKey.startsWith('sb_secret_')||role==='service_role')failures.push('VITE_SUPABASE_ANON_KEY: privileged key forbidden');
  if(env.VITE_SUPABASE_ANON_KEY===env.SUPABASE_SERVICE_ROLE_KEY)failures.push('Public key must not equal service role key');
  for(const key of ['ALLOW_DEMO_LOGIN','VITE_ENABLE_DEMO_LOGIN'])if(env[key]==='true')failures.push(key+': forbidden');
+ if(env.ZENITHRX_INVITATION_STORE==='local')failures.push('ZENITHRX_INVITATION_STORE: local authority forbidden outside isolated tests');
  if(env.R2_PUBLIC_URL)failures.push('R2_PUBLIC_URL: private clinical objects must not have public access');
  return failures;
 }

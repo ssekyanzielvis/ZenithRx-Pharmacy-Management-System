@@ -6,7 +6,7 @@
  * The token is the only credential: profile JSON in storage is display-only and
  * grants nothing, so editing it in dev-tools cannot elevate access.
  */
-export type SessionRole = 'patient' | 'staff' | 'quantum_admin';
+export type SessionRole = 'patient' | 'staff' | 'quantum_admin' | 'platform_admin';
 
 const TOKEN_KEY = 'zenithrx__auth_token'; // `zenithrx__` prefix → never synced to the hub
 let verifiedSession: {sub:string;role:SessionRole;exp:number;token:string} | null = null;
@@ -15,7 +15,7 @@ export const AUTH_CHANGE_EVENT = 'zenithrx:auth-change';
 
 /** Admin sessions live only for the tab; patient/staff persist across reloads. */
 function storageFor(role: SessionRole): Storage {
-  return role === 'quantum_admin' ? sessionStorage : localStorage;
+  return role === 'quantum_admin' || role === 'platform_admin' ? sessionStorage : localStorage;
 }
 
 export function setAuthToken(token: string, role: SessionRole) {
@@ -68,7 +68,7 @@ export async function validateAuthSession() {
     const res=await fetch('/api/auth/me',{headers:{Authorization:'Bearer '+token},cache:'no-store'});
     const data=await res.json();
     if(getAuthToken()!==token)return null;
-    if(!res.ok || !data.claims || !['staff','patient','quantum_admin'].includes(data.claims.role)) {clearAuthToken();return null;}
+    if(!res.ok || !data.claims || !['staff','patient','quantum_admin','platform_admin'].includes(data.claims.role)) {clearAuthToken();return null;}
     verifiedSession={...data.claims,token};
     window.dispatchEvent(new CustomEvent(AUTH_CHANGE_EVENT));
     return data.claims;

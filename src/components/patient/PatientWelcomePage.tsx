@@ -3,8 +3,8 @@ import React from 'react';
 import {ArrowRight, Pill, FileText, Bell, ShieldCheck, HeartPulse, Search, ClipboardCheck, Store} from 'lucide-react';
 import './patientLanding.css';
 
-interface Props {onBack:()=>void;onBrowse:()=>void;onAccount:(mode:'login'|'register')=>void}
-export function PatientWelcomePage({onBrowse,onAccount,onBack}:Props){
+interface Props {onBack:()=>void;onBrowse:()=>void;onAccount:(mode:'login'|'register')=>void;serviceError?:string}
+export function PatientWelcomePage({onBrowse,onAccount,onBack,serviceError}:Props){
  return <div className="patient-welcome">
   <a className="zr-skip" href="#welcome-main">Skip to main content</a>
   <header className="pw-header pw-wrap">
@@ -12,6 +12,7 @@ export function PatientWelcomePage({onBrowse,onAccount,onBack}:Props){
    <nav aria-label="Welcome navigation"><BackButton onBack={onBack}/><a href="#how-it-works">How it works</a><button className="zr-button zr-button--secondary" onClick={()=>onAccount('login')}>Sign in</button></nav>
   </header>
   <main id="welcome-main" tabIndex={-1}>
+   {serviceError&&<div className="pw-wrap mt-5 rounded-xl border border-red-300 bg-red-50 p-4 text-red-900" role="alert"><strong>Medicine service unavailable</strong><p>{serviceError}</p></div>}
    <section className="pw-hero pw-wrap" aria-labelledby="welcome-title">
     <div><p className="pw-eyebrow">YOUR PHARMACY, A LITTLE CLOSER</p><h1 id="welcome-title">Less searching.<br/>More peace of mind.</h1><p className="pw-intro">Find medicines, share your prescription with a pharmacy, and keep track of your pickup request — all in one place.</p>
      <div className="pw-actions"><button className="zr-button zr-button--primary" onClick={onBrowse}>Find a medicine <ArrowRight size={18} aria-hidden="true"/></button><button className="zr-button zr-button--secondary" onClick={()=>onAccount('register')}>Create an account</button></div><p className="pw-note">Explore medicine availability without signing in.</p>

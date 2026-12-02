@@ -46,6 +46,7 @@ import {
   getDelegatedCollaborators,
   createDelegatedCollaborator,
   revokeCollaboratorAccess,
+  reconcileCollaboratorActivation,
   resendCollaboratorInvite,
   getCollaboratorByInviteToken,
   acceptCollaboratorInvitation,
@@ -55,6 +56,7 @@ import {
   processDualControlDecision,
   getSecurityIncidents,
   dispatchCollaboratorEmailApi,
+  getEmailDiagnostics,
 } from '../services/adminControlPlaneService';
 import { getFeedbackTickets, replyToPharmacyFeedback } from '../services/feedbackService';
 import { PharmacyFeedbackTicket } from '../types';
@@ -72,6 +74,7 @@ export const AdminControlPlane: React.FC<AdminControlPlaneProps> = ({
   governanceTab,
   onNavigateTab,
 }) => {
+  const formatRecordedDate=(value?:string)=>value && Number.isFinite(Date.parse(value))?new Date(value).toLocaleDateString():'Not recorded';
   const getTabFromProp = (tab?: string): 'executive' | 'policies' | 'collaborators' | 'dualControl' | 'incidents' | 'feedback' => {
     if (tab === 'adminPolicies') return 'policies';
     if (tab === 'adminDelegated') return 'collaborators';
@@ -146,10 +149,10 @@ export const AdminControlPlane: React.FC<AdminControlPlaneProps> = ({
   // Official Email & Access Rights Preview Modal
   const [emailPreviewModalCollab, setEmailPreviewModalCollab] = useState<DelegatedCollaborator | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [copiedEmailText, setCopiedEmailText] = useState(false);
   const [isSendingSmtp, setIsSendingSmtp] = useState(false);
   const [smtpFeedback, setSmtpFeedback] = useState<{ id: string; success: boolean; message: string } | null>(null);
   const [showSmtpGuide, setShowSmtpGuide] = useState(false);
+  const [emailDiagnostics,setEmailDiagnostics]=useState<{status:string;message:string;checkedAt?:string}|null>(null);
 
   // Invitee Acceptance & Password Creation Portal Modal
   const [showAcceptPortalToken, setShowAcceptPortalToken] = useState<string | null>(null);
@@ -176,16 +179,18 @@ export const AdminControlPlane: React.FC<AdminControlPlaneProps> = ({
 
   const loadAllGovernanceData = async () => {
     setLoading(true);
-    const [p, c, d, i] = await Promise.all([
+    const [p, c, d, i, email] = await Promise.all([
       getGlobalSystemPolicies(),
       getDelegatedCollaborators(),
       getDualControlApprovals(),
       getSecurityIncidents(),
+      getEmailDiagnostics().catch(()=>null),
     ]);
     setPolicies(p);
     setCollaborators(c);
     setDualApprovals(d);
     setIncidents(i);
+    setEmailDiagnostics(email);
     setFeedbackTickets(getFeedbackTickets());
     setLoading(false);
   };
@@ -272,6 +277,10 @@ export const AdminControlPlane: React.FC<AdminControlPlaneProps> = ({
       setTimeout(() => setNotification(null), 3500);
     }
   };
+  const handleReconcileCollaborator = async (collabId:string)=>{
+    const result=await reconcileCollaboratorActivation(collabId);setNotification(result.success?result.message:`Review required: ${result.message}`);
+    await loadAllGovernanceData();setTimeout(()=>setNotification(null),4500);
+  };
 
   const handleCreateCollaborator = async () => {
     if (!newCollabName.trim() || !newCollabEmail.trim()) {
@@ -298,7 +307,7 @@ export const AdminControlPlane: React.FC<AdminControlPlaneProps> = ({
     );
 
     if (result.success) {
-      setNotification(`Official invitation dispatched to ${newCollabName}! Status set to INVITATION PENDING.`);
+      setNotification(result.emailDelivery?.delivered?`Invitation created and accepted by the email provider for ${newCollabName}.`:`Invitation created, but email was not sent: ${result.emailDelivery?.error || 'review email diagnostics'}`);
       setShowInviteModal(false);
       setNewCollabName('');
       setNewCollabEmail('');
@@ -810,6 +819,8 @@ export const AdminControlPlane: React.FC<AdminControlPlaneProps> = ({
               <span>+ Invite Delegated Collaborator</span>
             </button>
           </div>
+          {emailDiagnostics && emailDiagnostics.status!=='OPERATIONAL' && <div role="alert" className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3"><div><strong>Email delivery requires attention</strong><p className="mt-1 text-xs">{emailDiagnostics.message}</p></div><button type="button" onClick={()=>void getEmailDiagnostics().then(setEmailDiagnostics)} className="px-3 py-2 rounded-xl border border-amber-400 bg-white font-bold text-xs">Run diagnostics</button></div>}
+          {emailDiagnostics?.status==='OPERATIONAL' && <div role="status" className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900"><strong>Email service operational.</strong> SMTP connection and authentication were verified.</div>}
 
           <div className="bg-white border border-[#E3ECE8] rounded-3xl overflow-hidden shadow-xs">
             <div className="overflow-x-auto">
@@ -827,6 +838,7 @@ export const AdminControlPlane: React.FC<AdminControlPlaneProps> = ({
                 <tbody className="divide-y divide-[#E3ECE8]">
                   {collaborators.map((c) => {
                     const isPending = c.status === 'INVITATION_PENDING';
+                    const isAccepting = c.status === 'ACCEPTING';
                     const isActive = c.status === 'ACTIVE';
                     const isRevoked = c.status === 'REVOKED';
 
@@ -858,7 +870,7 @@ export const AdminControlPlane: React.FC<AdminControlPlaneProps> = ({
                                 INVITATION PENDING
                               </span>
                               <span className="text-[10px] text-amber-700 block mt-1">
-                                Invited: {c.invitationSentAt ? new Date(c.invitationSentAt).toLocaleDateString() : new Date(c.grantedAt).toLocaleDateString()}
+                                {c.invitationSentAt ? `Provider accepted: ${formatRecordedDate(c.invitationSentAt)}` : `Created: ${formatRecordedDate(c.grantedAt)}`}
                               </span>
                             </div>
                           )}
@@ -870,10 +882,12 @@ export const AdminControlPlane: React.FC<AdminControlPlaneProps> = ({
                                 ACTIVE &amp; VALIDATED
                               </span>
                               <span className="text-[10px] text-[#5E7A70] block mt-1">
-                                Accepted: {c.invitationAcceptedAt ? new Date(c.invitationAcceptedAt).toLocaleDateString() : new Date(c.grantedAt).toLocaleDateString()}
+                                Accepted: {formatRecordedDate(c.invitationAcceptedAt)}
                               </span>
                             </div>
                           )}
+
+                          {isAccepting && <div><span className="px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-blue-50 text-blue-800 border border-blue-200 flex items-center gap-1.5 w-max"><RefreshCw className="w-3 h-3"/>ACTIVATION REVIEW</span><span className="text-[10px] text-blue-700 block mt-1">Identity and database state require reconciliation.</span></div>}
 
                           {isRevoked && (
                             <span className="px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-50 text-[#D64545] border border-red-200 flex items-center gap-1.5 w-max">
@@ -887,15 +901,15 @@ export const AdminControlPlane: React.FC<AdminControlPlaneProps> = ({
                           {isPending ? (
                             <div className="space-y-1">
                               <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-900 border border-amber-200 flex items-center gap-1 w-max">
-                                <Key className="w-2.5 h-2.5 text-amber-600" /> Awaiting Password Setup
+                                <Key className="w-2.5 h-2.5 text-amber-600" /> Awaiting verified acceptance
                               </span>
-                              {c.emailDeliveryStatus === 'SENT' ? (
+                              {c.emailDeliveryStatus === 'PROVIDER_ACCEPTED' ? (
                                 <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-[#E8F7F0] text-[#1E744F] border border-[#20A66A]/30 flex items-center gap-1 w-max">
-                                  <CheckCircle2 className="w-2.5 h-2.5 text-[#20A66A]" /> Sent via SMTP
+                                  <CheckCircle2 className="w-2.5 h-2.5 text-[#20A66A]" /> Accepted by provider
                                 </span>
                               ) : (
-                                <span className="px-2 py-0.5 rounded text-[9px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 flex items-center gap-1 w-max" title="Automated SMTP not configured in .env. Click Send Email to dispatch via mail client.">
-                                  <Mail className="w-2.5 h-2.5 text-amber-600" /> Pending SMTP Config
+                                <span className="px-2 py-0.5 rounded text-[9px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 flex items-center gap-1 w-max" title={c.emailDeliveryMessage || 'No provider acceptance has been recorded.'}>
+                                  <Mail className="w-2.5 h-2.5 text-amber-600" /> {c.emailDeliveryStatus==='DELIVERY_FAILED'?'Delivery failed':'Not sent'}
                                 </span>
                               )}
                               {c.invitationToken && (
@@ -955,17 +969,6 @@ export const AdminControlPlane: React.FC<AdminControlPlaneProps> = ({
                                   </a>
                                 )}
 
-                                <a
-                                  href={`mailto:${c.email}?subject=${encodeURIComponent(`[ZenithRx Enterprise] Official Appointment: Delegated ${c.role} (${c.domainScope})`)}&body=${encodeURIComponent(
-                                    `Dear ${c.fullName},\n\nYou have been officially appointed as ${c.role} (${c.domainScope}) on the ZenithRx Enterprise Pharmacy Management System by ${c.grantedBy}.\n\nPlease accept your invitation and configure your password here:\n${getCollaboratorAcceptanceUrl(c.invitationToken || '')}\n\nSecurity Token: ${c.invitationToken}\nAppointment Expiry: ${new Date(c.expiresAt).toLocaleDateString()}\n\nNational Drug Authority (NDA) Uganda Statutory Compliance Notice.`
-                                  )}`}
-                                  className="px-2.5 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 text-[10px] font-bold rounded-lg border border-sky-200 transition flex items-center gap-1"
-                                  title="Open default email app to send invitation email to this collaborator"
-                                >
-                                  <Send className="w-3 h-3 text-sky-600" />
-                                  <span>Send Email</span>
-                                </a>
-
                                 <button
                                   onClick={() => handleResendInvite(c.id)}
                                   className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[10px] font-bold rounded-lg border border-amber-200 transition cursor-pointer flex items-center gap-1"
@@ -976,6 +979,8 @@ export const AdminControlPlane: React.FC<AdminControlPlaneProps> = ({
                                 </button>
                               </>
                             )}
+
+                            {isAccepting && <button onClick={()=>void handleReconcileCollaborator(c.id)} className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-800 text-[10px] font-bold rounded-lg border border-blue-200 transition cursor-pointer flex items-center gap-1" title="Verify the current identity-provider grant and finalize only an exact match"><RefreshCw className="w-3 h-3"/><span>Reconcile</span></button>}
 
                             {/* For Active Collaborators */}
                             {isActive && (
@@ -1573,7 +1578,7 @@ export const AdminControlPlane: React.FC<AdminControlPlaneProps> = ({
                 <div className="flex items-center gap-2">
                   <Clock className="w-4 h-4 text-amber-600 flex-shrink-0" />
                   <span>
-                    <strong>Status:</strong> {emailPreviewModalCollab.status === 'INVITATION_PENDING' ? 'Invitation Pending Acceptance (Awaiting Password Creation)' : 'Active & Validated'}
+                    <strong>Status:</strong> {emailPreviewModalCollab.status === 'INVITATION_PENDING' ? 'Invitation pending verified acceptance' : emailPreviewModalCollab.status.replace(/_/g,' ')}
                   </span>
                 </div>
                 <span className="text-[10px] text-amber-800 font-mono">
@@ -1587,13 +1592,13 @@ export const AdminControlPlane: React.FC<AdminControlPlaneProps> = ({
                   <div className="flex items-center gap-2">
                     <Mail className="w-4 h-4 text-[#20A66A]" />
                     <span className="font-bold text-[#263B33]">Automated Email Delivery Channel:</span>
-                    {emailPreviewModalCollab.emailDeliveryStatus === 'SENT' ? (
+                    {emailPreviewModalCollab.emailDeliveryStatus === 'PROVIDER_ACCEPTED' ? (
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#E8F7F0] text-[#1E744F] border border-[#20A66A]/30 flex items-center gap-1">
-                        <CheckCircle2 className="w-3 h-3 text-[#20A66A]" /> Delivered via SMTP
+                        <CheckCircle2 className="w-3 h-3 text-[#20A66A]" /> Accepted by provider
                       </span>
                     ) : (
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-900 border border-amber-300 flex items-center gap-1">
-                        <Clock className="w-3 h-3 text-amber-600" /> Pending SMTP Configuration
+                        <Clock className="w-3 h-3 text-amber-600" /> {emailPreviewModalCollab.emailDeliveryStatus==='DELIVERY_FAILED'?'Delivery failed':'Not sent'}
                       </span>
                     )}
                   </div>
@@ -1611,14 +1616,14 @@ export const AdminControlPlane: React.FC<AdminControlPlaneProps> = ({
                           setSmtpFeedback({
                             id: emailPreviewModalCollab.id,
                             success: true,
-                            message: `Invitation successfully transmitted to ${emailPreviewModalCollab.email} via SMTP!`,
+                            message: `The configured provider accepted the invitation for ${emailPreviewModalCollab.email}. Inbox receipt is not confirmed.`,
                           });
                           await loadAllGovernanceData();
                         } else {
                           setSmtpFeedback({
                             id: emailPreviewModalCollab.id,
                             success: false,
-                            message: res.message || res.error || 'SMTP credentials (SMTP_USER & SMTP_PASS) not configured in .env. Click "Open in Mail Client" or configure Gmail App Password.',
+                            message: res.message || res.error || 'The configured provider did not accept the invitation. Review restricted email diagnostics.',
                           });
                         }
                       }}
@@ -1773,10 +1778,10 @@ SMTP_HOST="smtp.gmail.com"&#10;SMTP_PORT=465&#10;SMTP_SECURE=true&#10;SMTP_USER=
                   {/* Call to action instructions */}
                   <div className="p-3.5 bg-[#E8F7F0] border border-[#20A66A]/30 rounded-2xl text-xs space-y-2">
                     <p className="font-bold text-[#1E744F]">
-                      Next Step: Accept Appointment &amp; Create Your Password
+                      Next step: verify identity and accept the appointment
                     </p>
                     <p className="text-[11px] text-[#263B33]">
-                      Please click the secure link below to review your authority rights, accept the statutory governance agreement, and choose your custom password to begin your work.
+                      Open the secure link to review the assigned authority. The addressed identity must sign in or create and verify an account before access can activate.
                     </p>
 
                     <div className="flex items-center gap-2 pt-1">
@@ -1801,32 +1806,6 @@ SMTP_HOST="smtp.gmail.com"&#10;SMTP_PORT=465&#10;SMTP_SECURE=true&#10;SMTP_USER=
               {/* Action Buttons in Modal Footer */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-[#E3ECE8]">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <a
-                    href={`mailto:${emailData.recipientEmail}?subject=${encodeURIComponent(emailData.subject)}&body=${encodeURIComponent(
-                      `Dear ${emailData.recipientName},\n\nYou have been appointed by ${emailData.invitedBy} as ${emailData.role} (${emailData.domainScope}) on ZenithRx.\n\nPlease accept your invitation and configure your password here:\n${inviteUrl}\n\nAuthorized Controls:\n${emailData.accessRightsDescription.join('\n')}\n\nBest regards,\nZenithRx Enterprise System Administration`
-                    )}`}
-                    className="px-3.5 py-2 bg-[#2F80C9] hover:bg-blue-700 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 shadow-xs"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>Open in Gmail / Mail Client</span>
-                  </a>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const fullMsg = `Subject: ${emailData.subject}\n\nDear ${emailData.recipientName},\n\nYou have been appointed by ${emailData.invitedBy} as ${emailData.role} (${emailData.domainScope}) on ZenithRx.\n\nPlease accept your invitation and configure your password here:\n${inviteUrl}\n\nAuthorized Controls:\n${emailData.accessRightsDescription.join('\n')}\n\nBest regards,\nZenithRx Enterprise System Administration`;
-                      if (navigator.clipboard) {
-                        navigator.clipboard.writeText(fullMsg);
-                        setCopiedEmailText(true);
-                        setTimeout(() => setCopiedEmailText(false), 2500);
-                      }
-                    }}
-                    className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold rounded-xl border border-slate-200 transition flex items-center gap-1.5 cursor-pointer shadow-xs"
-                  >
-                    <Copy className="w-3.5 h-3.5 text-slate-500" />
-                    <span>{copiedEmailText ? 'Email Copied!' : 'Copy Email Text'}</span>
-                  </button>
-
                   {emailPreviewModalCollab.status === 'INVITATION_PENDING' && (
                     <button
                       onClick={() => handleResendInvite(emailPreviewModalCollab.id)}

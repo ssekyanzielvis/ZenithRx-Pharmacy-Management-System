@@ -73,20 +73,18 @@ export interface DelegatedCollaborator {
   grantedBy: string;
   grantedAt: string;
   expiresAt: string; // ISO string for time-bound access
-  status: 'INVITATION_PENDING' | 'ACTIVE' | 'REVOKED' | 'EXPIRED';
+  status: 'INVITATION_PENDING' | 'ACCEPTING' | 'ACTIVE' | 'SUSPENDED' | 'REVOKED' | 'EXPIRED';
   sessionTokenStatus: 'VALID' | 'PENDING_INVITE' | 'FORCE_REVOKED';
   invitationToken?: string;
   invitationSentAt?: string;
+  invitationExpiresAt?: string;
   invitationAcceptedAt?: string;
-  passwordSet?: boolean;
-  password?: string;
-  emailDeliveryStatus?: 'SENT' | 'FAILED' | 'PENDING_SMTP';
+  emailDeliveryStatus?: 'NOT_SENT' | 'PROVIDER_ACCEPTED' | 'DELIVERY_FAILED';
   emailDeliveryMessage?: string;
   emailDeliveredAt?: string;
-  engineerId?: string;
-  engineeringMasterKey?: string;
-  quantumCredentialsGeneratedAt?: string;
-  quantumCredentialsDeliveredAt?: string;
+  grantAppliedAt?: string;
+  activationLastCheckedAt?: string;
+  activationErrorCategory?: string;
   permissions: {
     tenantOnboarding: boolean;
     tierManagement: boolean;
@@ -328,33 +326,44 @@ async function collaboratorApi(path: string, body?: unknown) {
   return data;
 }
 function collaboratorDto(c:any):DelegatedCollaborator {
-  return {...c, phone:'',assignedTenants:c.tenantId?[c.tenantId]:['ALL'],grantedBy:'Verified administrator',grantedAt:'',sessionTokenStatus:c.status==='ACTIVE'?'VALID':'PENDING_INVITE',permissions:{tenantOnboarding:false,tierManagement:false,policyConfiguration:false,dispensingOverrides:false,posSettings:false,aiSafetyControls:false,collaboratorManagement:false,complianceExport:false}};
+  return {...c,phone:c.phone || '',assignedTenants:c.tenantId?[c.tenantId]:(c.assignedTenants || ['ALL']),grantedBy:c.grantedBy || c.createdBy || 'Verified administrator',grantedAt:c.grantedAt || c.createdAt || '',sessionTokenStatus:c.status==='ACTIVE'?'VALID':'PENDING_INVITE',permissions:c.permissions || {tenantOnboarding:false,tierManagement:false,policyConfiguration:false,dispensingOverrides:false,posSettings:false,aiSafetyControls:false,collaboratorManagement:false,complianceExport:false}};
 }
 export async function getDelegatedCollaborators():Promise<DelegatedCollaborator[]> {
   return (await collaboratorApi('')).collaborators.map(collaboratorDto);
 }
 export async function dispatchCollaboratorEmailApi(collab:DelegatedCollaborator,_content:CollaboratorEmailContent):Promise<{success:boolean;delivered:boolean;deliveryMethod?:string;message?:string;error?:string;mailtoLink?:string}> {
-  try {await collaboratorApi('/send-invite-email',{id:collab.id,token:collab.invitationToken});return {success:true,delivered:true};}
+  try {const response=await fetch('/api/collaborators/send-invite-email',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:collab.id,token:collab.invitationToken})});const data=await response.json();if(!response.ok || !data.success)return {success:false,delivered:false,error:data.delivery?.message || data.error || 'Email not sent',message:data.delivery?.message};return {success:true,delivered:true,deliveryMethod:'SMTP_PROVIDER_ACCEPTED',message:data.delivery?.message};}
   catch(e) {return {success:false,delivered:false,error:e instanceof Error?e.message:'Email not sent'};}
 }
 export async function createDelegatedCollaborator(params:Omit<DelegatedCollaborator,'id'|'grantedAt'|'status'|'sessionTokenStatus'|'invitationToken'|'invitationSentAt'|'invitationAcceptedAt'|'passwordSet'>,_grantedBy:string) {
-  if(params.role!=='Super Admin') throw new Error('Scoped platform roles require administrator review; no broader access was granted.');
-  const data=await collaboratorApi('/invitations',{email:params.email,fullName:params.fullName,rankRole:params.role,expiresAt:params.expiresAt});
+  if(!['Domain Admin','Admin Collaborator'].includes(params.role)) throw new Error('Select an approved delegated administrator role.');
+  const data=await collaboratorApi('/invitations',{email:params.email,fullName:params.fullName,rankRole:params.role,domainScope:params.domainScope,permissions:params.permissions,expiresAt:params.expiresAt});
   const collaborator={...collaboratorDto(data.collaborator),invitationToken:data.invitationToken};
   const emailContent=generateCollaboratorEmailContent(collaborator);
   const emailDelivery=await dispatchCollaboratorEmailApi(collaborator,emailContent);
-  return {success:true,collaborator,invitationLink:data.invitationLink,emailContent,emailDelivery};
+  const updated={...collaborator,emailDeliveryStatus:emailDelivery.delivered?'PROVIDER_ACCEPTED':'DELIVERY_FAILED' as const,emailDeliveryMessage:emailDelivery.message || emailDelivery.error};
+  return {success:true,collaborator:updated,invitationLink:data.invitationLink,emailContent,emailDelivery};
 }
+
+export async function getEmailDiagnostics():Promise<any>{const response=await fetch('/api/collaborators/email/diagnostics',{cache:'no-store'});const data=await response.json();return data.diagnostics || {status:'PROVIDER_UNAVAILABLE',message:data.error || 'Email diagnostics unavailable'};}
 export async function getCollaboratorByInviteToken(token:string):Promise<DelegatedCollaborator|null> {
-  if(!token) return null;
-  try {return collaboratorDto((await collaboratorApi('/invite/'+encodeURIComponent(token))).collaborator);} catch {return null;}
+  const result=await inspectCollaboratorInvitation(token);return result.collaborator || null;
 }
-export function generateQuantumEngineerCredentials(_c:DelegatedCollaborator):{engineerId:string;engineeringMasterKey:string;algorithm:string;entropyBits:number} {throw new Error('Master keys retired. Use verified account authentication.');}
+export async function inspectCollaboratorInvitation(token:string):Promise<{state:'VALID'|'INVALID'|'EXPIRED'|'ACCEPTED'|'REVOKED'|'PROCESSING';message:string;collaborator?:DelegatedCollaborator}>{
+  if(!token)return {state:'INVALID',message:'No invitation token was provided.'};
+  try{const response=await fetch('/api/collaborators/invite/'+encodeURIComponent(token),{cache:'no-store'});const data=await response.json();if(response.ok && data.success)return {state:'VALID',message:'Invitation is valid.',collaborator:collaboratorDto(data.collaborator)};const states:Record<string,any>={INVITATION_EXPIRED:'EXPIRED',INVITATION_ACCEPTED:'ACCEPTED',INVITATION_REVOKED:'REVOKED',INVITATION_PROCESSING:'PROCESSING'};return {state:states[data.code] || 'INVALID',message:data.error || 'Invitation is unavailable.'};}catch{return {state:'INVALID',message:'Invitation verification is unavailable.'};}
+}
 export async function dispatchQuantumCredentialsEmailApi(_c:DelegatedCollaborator):Promise<{success:boolean;delivered:boolean;deliveryMethod:string;mailtoLink?:string;message?:string}> {return {success:false,delivered:false,deliveryMethod:'RETIRED',message:'Master keys retired. Use verified account authentication.'};}
-export async function acceptCollaboratorInvitation(token:string,password:string):Promise<{success:boolean;message:string;collaborator?:DelegatedCollaborator;mailtoLink?:string}> {
+export async function acceptCollaboratorInvitation(token:string,password:string,mode:'signin'|'register'='signin',fullName=''):Promise<{success:boolean;message:string;collaborator?:DelegatedCollaborator;verificationRequired?:boolean}> {
   try {
     const invite=await getCollaboratorByInviteToken(token);
     if(!invite || !supabase) throw new Error('Valid invitation and configured identity provider required.');
+    if(mode==='register'){
+      const redirect=typeof window==='undefined'?undefined:window.location.href;
+      const {data,error}=await supabase.auth.signUp({email:invite.email,password,options:{emailRedirectTo:redirect,data:{full_name:fullName || invite.fullName}}});
+      if(error)throw error;
+      if(!data.session || !data.user?.email_confirmed_at)return {success:false,verificationRequired:true,message:'Account created. Verify the email address, then return to this invitation and sign in to accept it.'};
+    }
     const {data,error}=await supabase.auth.signInWithPassword({email:invite.email,password});
     if(error || !data.session) throw new Error('Sign in with your existing verified account. New users must register and verify their email first.');
     const accepted=await collaboratorApi('/accept',{token,accessToken:data.session.access_token});
@@ -366,13 +375,17 @@ export async function resendCollaboratorInvite(id:string,_actor:string):Promise<
     const data=await collaboratorApi('/'+encodeURIComponent(id)+'/resend',{});
     const collaborator={...collaboratorDto(data.collaborator),invitationToken:data.invitationToken};
     const emailContent=generateCollaboratorEmailContent(collaborator);
-    const result=await dispatchCollaboratorEmailApi(collaborator,emailContent);
-    return {success:true,message:result.delivered?'Invitation sent.':'Invitation rotated; email not sent. Share the link securely.',collaborator,emailContent,invitationLink:data.invitationLink};
+    const delivered=data.delivery?.status==='PROVIDER_ACCEPTED';
+    return {success:true,message:delivered?'Invitation rotated and accepted by the email provider.':'Invitation rotated; email not sent. Share the new link securely.',collaborator,emailContent,invitationLink:data.invitationLink};
   } catch(e) {return {success:false,message:e instanceof Error?e.message:'Invitation not resent'};}
 }
 export async function revokeCollaboratorAccess(id:string,_actor:string,_reason:string):Promise<{success:boolean;message:string}> {
   try {await collaboratorApi('/'+encodeURIComponent(id)+'/revoke',{});return {success:true,message:'Access revoked.'};}
   catch(e) {return {success:false,message:e instanceof Error?e.message:'Revocation failed'};}
+}
+export async function reconcileCollaboratorActivation(id:string):Promise<{success:boolean;message:string;collaborator?:DelegatedCollaborator}> {
+ try{const data=await collaboratorApi('/'+encodeURIComponent(id)+'/reconcile-activation',{});return {success:true,message:'Identity grant verified and activation finalized.',collaborator:collaboratorDto(data.collaborator)};}
+ catch(e){return {success:false,message:e instanceof Error?e.message:'Activation reconciliation failed'};}
 }
 
 export async function getDualControlApprovals(): Promise<DualControlApprovalRequest[]> {

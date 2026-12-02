@@ -7,6 +7,7 @@ import {testStockWorkflows} from './stock-workflows.test';
 import {testClinicalWorkflows} from './clinical-workflows.test';
 import {testFinancialWorkflows} from './financial-workflows.test';
 import {testPatientWorkflows} from './patient-workflows.test';
+import {testCollaboratorWorkflows} from './collaborator-workflows.test';
 const staging=await startStaging();
 console.log('Isolated staging directory: '+staging.dir);
 try {
@@ -15,6 +16,7 @@ try {
   console.log('Migration replay passed');
   await auditSchema(staging.client,staging.dir);
   const result=await testTransactions(staging.client,staging.config,staging.dir);
+  await testCollaboratorWorkflows(staging.client,staging.config,result.tenant);
   await measureQueries(staging.client,result.tenant);
   await testStockWorkflows(staging.client,staging.config);
   await testClinicalWorkflows(staging.client,staging.config);
