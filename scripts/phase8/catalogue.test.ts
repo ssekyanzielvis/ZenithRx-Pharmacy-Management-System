@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {cataloguePage} from '../../src/lib/cataloguePage';
+const records=Array.from({length:10001},(_,id)=>({id}));
+assert.equal(cataloguePage(records,0).items.length,40);
+const reconstructed=Array.from({length:251},(_,page)=>cataloguePage(records,page).items).flat();
+assert.deepEqual(reconstructed,records);
+assert.equal(cataloguePage(records,999).items[0].id,10000);
+assert.equal(cataloguePage(records,-1).page,0);
+assert.equal(cataloguePage(records,NaN).page,0);
+assert.deepEqual(cataloguePage([],99),{items:[],page:0,pages:1});
+assert.throws(()=>cataloguePage(records,0,0));
+assert.equal(records.length,10001);
+console.log('PASS catalogue bounds, full reachability, empty/shrinking data and no mutation (8 assertions)');

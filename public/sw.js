@@ -4,7 +4,7 @@
 // Cache-first strategy for app shell, network-first for API.
 // ============================================================
 
-const CACHE_VERSION = 'v3';
+const CACHE_VERSION = 'v4-security';
 const PATIENT_CACHE  = `zenithrx-patient-${CACHE_VERSION}`;
 const API_CACHE      = `zenithrx-patient-api-${CACHE_VERSION}`;
 
@@ -46,42 +46,14 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
+  // Identity and private data must never be replayed from an offline cache.
+  if (url.pathname.startsWith('/api/') || request.headers.has('Authorization') || url.origin !== self.location.origin) {
+    event.respondWith(fetch(request, { cache: 'no-store' }).catch(() => new Response(JSON.stringify({error:'Connection required'}), {status:503, headers:{'Content-Type':'application/json'}})));
+    return;
+  }
 
   // Skip non-GET requests (POST, etc.)
   if (request.method !== 'GET') return;
-
-  // Local development: always use network first to prevent serving stale pre-compiled chunks
-  if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') {
-    event.respondWith(
-      fetch(request).catch(() => caches.match(request))
-    );
-    return;
-  }
-
-  // API calls: network-first, fall back to cached API response
-  if (url.pathname.startsWith('/api/')) {
-    event.respondWith(
-      fetch(request)
-        .then((networkResponse) => {
-          if (networkResponse.ok) {
-            const cloned = networkResponse.clone();
-            caches.open(API_CACHE).then((cache) => cache.put(request, cloned));
-          }
-          return networkResponse;
-        })
-        .catch(() =>
-          caches.match(request).then(
-            (cached) =>
-              cached ||
-              new Response(
-                JSON.stringify({ error: 'Offline. Please reconnect.', offline: true }),
-                { status: 503, headers: { 'Content-Type': 'application/json' } }
-              )
-          )
-        )
-    );
-    return;
-  }
 
   // Navigation requests (HTML pages): serve patient.html shell from cache
   if (request.mode === 'navigate') {

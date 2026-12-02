@@ -1,0 +1,40 @@
+import {test,expect} from './browser-test';
+test('shared navigation follows browser history, reload and branching without loops',async({page})=>{
+ await page.goto('/scripts/phase8/navigation.html');
+ await page.getByRole('button',{name:'Inventory',exact:true}).click();
+ await page.getByRole('button',{name:'Revenue',exact:true}).click();
+ await page.getByRole('button',{name:'Back to previous page',exact:true}).click();
+ await expect(page.getByRole('heading')).toHaveText('Inventory');
+ await page.goForward();await expect(page.getByRole('heading')).toHaveText('Revenue');
+ await page.reload();await page.getByRole('button',{name:'Back to previous page',exact:true}).click();
+ await expect(page.getByRole('heading')).toHaveText('Inventory');
+ await page.getByRole('button',{name:'Billing',exact:true}).click();
+ await page.getByRole('button',{name:'Billing',exact:true}).click();
+ await page.goBack();await expect(page.getByRole('heading')).toHaveText('Inventory');
+ await page.getByRole('button',{name:'Back to previous page',exact:true}).click();
+ await expect(page.getByRole('heading')).toHaveText('Overview');
+});
+test('direct screen back stays in app with a home fallback',async({page})=>{
+ await page.goto('/scripts/phase8/navigation.html?view=Billing');
+ await page.getByRole('button',{name:'Back to previous page',exact:true}).click();
+ await expect(page.getByRole('heading')).toHaveText('Overview');
+ await page.getByRole('button',{name:'Back to previous page',exact:true}).click();
+ await expect(page.getByRole('heading')).toHaveText('Overview');
+});
+test('patient back restores tabs and registration mode without losing search input',async({page})=>{
+ await page.route('**/api/**',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({success:true,data:[]})}));
+ await page.goto('/patient.html');
+ await page.getByRole('button',{name:'Find a medicine',exact:true}).click();
+ await page.getByLabel('Medicine name or barcode').fill('synthetic search');
+ await page.getByRole('button',{name:'Orders',exact:true}).click();
+ await page.getByRole('button',{name:'Back to previous page',exact:true}).click();
+ await expect(page.getByLabel('Medicine name or barcode')).toHaveValue('synthetic search');
+ await page.goBack();await expect(page.getByRole('heading',{level:1})).toContainText('Less searching.');
+ await page.getByRole('button',{name:'Create an account',exact:true}).click();
+ await page.getByRole('button',{name:'Request account recovery',exact:true}).click();
+ await page.getByRole('button',{name:'Back to previous page',exact:true}).click();
+ await expect(page.getByLabel('Full name',{exact:true})).toBeVisible();
+ await page.reload();await expect(page.getByLabel('Full name',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Back to previous page',exact:true}).click();
+ await expect(page.getByRole('heading',{level:1})).toContainText('Less searching.');
+});

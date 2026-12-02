@@ -129,6 +129,12 @@ export interface DbStockMovement {
 }
 
 export interface DbPrescription {
+  customer_id: string|null;
+  reviewed_profile_revision: number|null;
+  revision: number;
+  verified_by: string | null;
+  verified_at: string | null;
+  metadata: Json;
   id: string;
   tenant_id: string;
   rx_number: string;
@@ -165,6 +171,9 @@ export interface DbPrescriptionItem {
 }
 
 export interface DbCustomer {
+  revision: number;
+  date_of_birth: string | null;
+  chronic_medications: Json;
   id: string;
   tenant_id: string;
   name: string;
@@ -185,6 +194,9 @@ export interface DbCustomer {
 }
 
 export interface DbPOSTransaction {
+  operation_id: string | null;
+  status: string;
+  metadata: Json;
   id: string;
   tenant_id: string;
   receipt_no: string;
@@ -205,6 +217,8 @@ export interface DbPOSTransaction {
 }
 
 export interface DbPOSTransactionItem {
+  batch_number: string | null;
+  batch_expiry: string | null;
   id: string;
   transaction_id: string;
   tenant_id: string;
@@ -299,9 +313,28 @@ export interface DbAuditLog {
 
 // ─── Supabase Database type export (for createClient generic) ────────────────
 
+export interface DbStockLot {
+ id:string;tenant_id:string;drug_id:string;location_id:string;supplier_id:string|null;
+ batch_number:string;expiry_date:string;quantity:number;revision:number;state:string;created_at:string;
+}
+type CommandOwnedTable<Row>={Row:Row;Insert:never;Update:never;Relationships:[]};
 export interface Database {
   public: {
     Tables: {
+      clinical_authorizations:CommandOwnedTable<{tenant_id:string;user_id:string;license_reference:string;expires_on:string;status:'active'|'revoked';verified_by:string;evidence_reference:string;verified_at:string}>;
+      clinical_events:CommandOwnedTable<{id:string;tenant_id:string;prescription_id:string|null;patient_id:string|null;operation_id:string;actor_id:string;kind:string;source:'human'|'ai_suggestion';details:Json;before_record:Json;after_record:Json;created_at:string}>;
+      clinical_interventions:CommandOwnedTable<{id:string;tenant_id:string;prescription_id:string;concern:string;blocking:boolean;actor_id:string;created_at:string;resolved_by:string|null;resolved_at:string|null;resolution:string|null;evidence_reference:string|null}>;
+      stock_lots:CommandOwnedTable<DbStockLot>;
+      stock_locations:CommandOwnedTable<{id:string;tenant_id:string;name:string;active:boolean}>;
+      stock_suppliers:CommandOwnedTable<{id:string;tenant_id:string;name:string;reference:string;active:boolean}>;
+      stock_lot_movements:CommandOwnedTable<{id:string;tenant_id:string;lot_id:string;operation_id:string;actor_id:string;kind:string;quantity_change:number;quantity_before:number;quantity_after:number;reason:string;related_lot_id:string|null;created_at:string}>;
+      stock_receipts:CommandOwnedTable<{id:string;tenant_id:string;supplier_id:string;purchase_order_id:string;reference:string;operation_id:string;created_at:string}>;
+      stock_receipt_lines:CommandOwnedTable<{id:string;receipt_id:string;tenant_id:string;order_item_id:string;lot_id:string;quantity:number}>;
+      pharmacy_operations: {
+        Row: {tenant_id:string;request_id:string;actor_id:string;kind:string;request:Json;result:Json|null;created_at:string};
+        Insert: never;
+        Update: never;
+      };
       tenants: {
         Row: DbTenant;
         Insert: {
@@ -615,8 +648,13 @@ export interface Database {
         Relationships: [];
       };
     };
-    Views: Record<string, never>;
+    Views: {stock_lot_availability:{Row:DbStockLot&{effective_state:string;days_until_expiry:number};Relationships:[]}};
     Functions: {
+      zenithrx_stock_command:{Args:{p_tenant:string;p_key:string;p_kind:string;p_payload:Json};Returns:Json};
+      zenithrx_commit_operation: {
+        Args: {p_tenant:string;p_key:string;p_kind:string;p_payload:Json};
+        Returns: Json;
+      };
       decrement_drug_stock: {
         Args: {
           p_drug_id: string;

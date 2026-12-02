@@ -1,3 +1,5 @@
+import {priorityTabs,taskLabels} from '../lib/roleExperience';
+import {Button,Card} from './ui/DesignSystem';
 import React from 'react';
 import {
   ModuleTab,
@@ -521,7 +523,8 @@ export const MainRoleDashboard: React.FC<MainRoleDashboardProps> = ({
   });
 
   return (
-    <div className="space-y-6 pb-12">
+    <div className="zr-workspace space-y-6 pb-12">
+      <Card aria-label="Your priority tasks"><h2 className="text-lg font-bold">Your work today</h2><p className="zr-help">Start with the tasks available to your verified role.</p><div className="zr-quick-actions mt-4">{priorityTabs(user).map(tab=><Button key={tab} variant="secondary" onClick={()=>onNavigateTab(tab)}>{taskLabels[tab]||tab}<ArrowRight aria-hidden="true" className="w-4 h-4 ml-auto"/></Button>)}</div></Card>
       
       {/* ─── 1. Welcome & Domain Dashboard Header ─── */}
       <div className="bg-white dark:bg-gradient-to-r dark:from-[#0B1E36] dark:via-[#102C50] dark:to-[#0D223E] rounded-3xl p-6 text-slate-900 dark:text-white shadow-xs dark:shadow-xl border border-slate-200 dark:border-[#1E3B63] relative overflow-hidden transition-colors duration-200">

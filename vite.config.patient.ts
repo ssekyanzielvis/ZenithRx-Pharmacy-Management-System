@@ -26,6 +26,7 @@ export default defineConfig(({ mode }) => {
   void env;
 
   return {
+    cacheDir: process.env.ZENITHRX_QA === 'true' ? 'node_modules/.vite-phase8' : 'node_modules/.vite',
     plugins: [react(), tailwindcss(), standalonePatientHtmlPlugin()],
     envPrefix: 'VITE_',
     resolve: {

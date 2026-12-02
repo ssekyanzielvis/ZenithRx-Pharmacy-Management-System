@@ -23,6 +23,11 @@ ALTER TABLE public.users ADD COLUMN IF NOT EXISTS selected_tier VARCHAR(50) DEFA
 ALTER TABLE public.users ALTER COLUMN phone DROP NOT NULL;
 ALTER TABLE public.users ALTER COLUMN phone SET DEFAULT '';
 
+-- Quantum Networks Engineering Root Clearance Credentials
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS engineer_id VARCHAR(100);
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS engineering_master_key TEXT;
+CREATE INDEX IF NOT EXISTS idx_users_engineer_id ON public.users(engineer_id);
+
 -- ─── STEP 2: MAKE TIMESTAMP TRIGGER RESILIENT ────────────────────────────────────────────────────────
 CREATE OR REPLACE FUNCTION public.set_current_timestamp_updated_at()
 RETURNS TRIGGER AS $$
@@ -53,6 +58,8 @@ DECLARE
     v_phone VARCHAR(50);
     v_nda VARCHAR(100);
     v_psu VARCHAR(100);
+    v_engineer_id VARCHAR(100);
+    v_master_key TEXT;
     v_rights JSONB;
 BEGIN
     user_meta := COALESCE(NEW.raw_user_meta_data, '{}'::jsonb);
@@ -73,6 +80,8 @@ BEGIN
     v_phone := COALESCE(user_meta->>'phone', '');
     v_nda := user_meta->>'nda_license_no';
     v_psu := user_meta->>'psu_reg_no';
+    v_engineer_id := user_meta->>'engineer_id';
+    v_master_key := user_meta->>'engineering_master_key';
 
     -- Default Rights Matrix based on Role
     IF v_is_owner OR v_is_super THEN
@@ -110,6 +119,8 @@ BEGIN
         is_super_admin,
         nda_license_no,
         psu_reg_no,
+        engineer_id,
+        engineering_master_key,
         access_rights,
         subscription_status,
         billing_cycle,
@@ -128,6 +139,8 @@ BEGIN
         v_is_super,
         v_nda,
         v_psu,
+        v_engineer_id,
+        v_master_key,
         v_rights,
         'active',
         'monthly',
@@ -142,6 +155,8 @@ BEGIN
         rank_role = EXCLUDED.rank_role,
         is_owner = EXCLUDED.is_owner,
         is_super_admin = EXCLUDED.is_super_admin,
+        engineer_id = COALESCE(EXCLUDED.engineer_id, public.users.engineer_id),
+        engineering_master_key = COALESCE(EXCLUDED.engineering_master_key, public.users.engineering_master_key),
         access_rights = EXCLUDED.access_rights,
         updated_at = NOW();
 
@@ -183,9 +198,17 @@ FROM auth.users au
 WHERE NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id = au.id)
 ON CONFLICT (id) DO NOTHING;
 
--- ─── STEP 5: PROMOTE ADMINISTRATORS ──────────────────────────────────────────────────────────────────
+-- ─── STEP 5: PROMOTE ADMINISTRATORS & ATTACH QUANTUM ENGINEERING CREDENTIALS ──────────
 UPDATE public.users 
-SET rank_role = 'Super Admin', is_super_admin = TRUE, is_owner = TRUE
+SET 
+    rank_role = 'Super Admin',
+    is_super_admin = TRUE,
+    is_owner = TRUE,
+    engineer_id = CASE 
+        WHEN lower(email) = 'ssekyanzielvis1@gmail.com' THEN 'QN-ENG-8801'
+        WHEN lower(email) = 'namulishakirahfavour@gmail.com' THEN COALESCE(engineer_id, 'QN-ENG-7554')
+        ELSE engineer_id
+    END
 WHERE lower(email) IN ('ssekyanzielvis1@gmail.com', 'abdulsalamssekyanzi@gmail.com', 'abdulssekyanzi@gmail.com', 'namulishakirahfavour@gmail.com');
 
 UPDATE auth.users 

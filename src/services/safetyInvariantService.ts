@@ -14,143 +14,14 @@ export interface ClinicalSafetyCheckResult {
   requiresSupervisorAuth: boolean;
 }
 
-// ─── Known Allergy & Drug Cross-Sensitivity Matrix ──────────────────────────
-const DRUG_ALLERGY_MAP: Record<string, string[]> = {
-  penicillin: ['amoxicillin', 'ampicillin', 'cloxacillin', 'augmentin', 'co-amoxiclav', 'penicillin v', 'benzylpenicillin'],
-  sulfa: ['sulfamethoxazole', 'bactrim', 'cotrimoxazole', 'sulfasalazine', 'furosemide'],
-  cephalosporin: ['ceftriaxone', 'cefixime', 'cefuroxime', 'cephalexin'],
-  nsaid: ['aspirin', 'ibuprofen', 'diclofenac', 'naproxen', 'indomethacin', 'meloxicam', 'ketoprofen'],
-  ciprofloxacin: ['ciprofloxacin', 'levofloxacin', 'norfloxacin', 'ofloxacin'],
-};
-
-// ─── Max Daily Recommended Limits (Adult standard mg/24hr) ─────────────────
-const MAX_DAILY_DOSE_MG: Record<string, number> = {
-  paracetamol: 4000,
-  acetaminophen: 4000,
-  ibuprofen: 2400,
-  diclofenac: 150,
-  amoxicillin: 3000,
-  metformin: 2550,
-  ciprofloxacin: 1500,
-  azithromycin: 1000,
-  tramadol: 400,
-  morphine: 200,
-  atenolol: 100,
-  amlodipine: 10,
-  metronidazole: 2000,
-};
-
+// Clinical dose and allergy rules require licensed review and a validated knowledge source.
 export class SafetyInvariantEngine {
-  /**
-   * Rule 1: Max Daily Dose Safety Invariant (§34.1)
-   * Hard block or clinical intercept if prescribed daily dosage exceeds verified ceiling.
-   */
-  static checkMaxDailyDose(drugName: string, prescribedDailyDoseMg: number): ClinicalSafetyCheckResult {
-    const key = drugName.toLowerCase().trim();
-    const matchedKey = Object.keys(MAX_DAILY_DOSE_MG).find(k => key.includes(k));
-
-    if (matchedKey) {
-      const maxLimit = MAX_DAILY_DOSE_MG[matchedKey];
-      if (prescribedDailyDoseMg > maxLimit) {
-        return {
-          passed: false,
-          ruleCode: 'RULE_1_MAX_DOSE',
-          ruleTitle: 'Critical Max Daily Dose Invariant Tripped',
-          severity: 'CRITICAL_BLOCK',
-          message: `DANGER: Prescribed dosage of ${prescribedDailyDoseMg}mg/day exceeds maximum safe physiological threshold of ${maxLimit}mg/day for ${matchedKey.toUpperCase()}. Dispensation halted.`,
-          details: { drug: matchedKey, prescribedMg: prescribedDailyDoseMg, maxSafeLimitMg: maxLimit },
-          overrideAllowed: true,
-          requiresSupervisorAuth: true,
-        };
-      }
-    }
-
-    return {
-      passed: true,
-      ruleCode: 'RULE_1_MAX_DOSE',
-      ruleTitle: 'Max Daily Dose Verified Safe',
-      severity: 'INFO',
-      message: 'Dosage is within standard therapeutic range.',
-      overrideAllowed: false,
-      requiresSupervisorAuth: false,
-    };
+  static checkMaxDailyDose(_drugName:string,_prescribedDailyDoseMg:number):ClinicalSafetyCheckResult {
+    return {passed:false,ruleCode:'RULE_1_MAX_DOSE',ruleTitle:'Pharmacist dose review required',severity:'WARNING_OVERRIDE_REQUIRED',message:'No validated automated dose assessment is available. Review the patient-specific regimen.',overrideAllowed:false,requiresSupervisorAuth:true};
   }
-
-  /**
-   * Rule 2: Allergy Cross-Sensitivity Hard Invariant (§34.2)
-   * Prevents dispensing drugs if the patient's recorded allergy list matches the drug or its chemical class.
-   */
-  static checkAllergyCrossSensitivity(
-    drugName: string,
-    genericName: string,
-    patientAllergies: string[]
-  ): ClinicalSafetyCheckResult {
-    if (!patientAllergies || patientAllergies.length === 0) {
-      return {
-        passed: true,
-        ruleCode: 'RULE_2_ALLERGY',
-        ruleTitle: 'No Patient Allergies Documented',
-        severity: 'INFO',
-        message: 'No known allergies reported for this patient.',
-        overrideAllowed: false,
-        requiresSupervisorAuth: false,
-      };
-    }
-
-    const drugSearch = `${drugName} ${genericName}`.toLowerCase();
-
-    for (const allergy of patientAllergies) {
-      const a = allergy.toLowerCase().trim();
-
-      // Direct match
-      if (drugSearch.includes(a) || a.includes(drugSearch)) {
-        return {
-          passed: false,
-          ruleCode: 'RULE_2_ALLERGY',
-          ruleTitle: 'CRITICAL: Severe Patient Allergy Match',
-          severity: 'CRITICAL_BLOCK',
-          message: `STOP DISPENSING: Patient has documented severe allergy to "${allergy}". Prescribed medication "${drugName}" directly triggers this allergy. Risk of anaphylaxis.`,
-          details: { matchedAllergy: allergy, drugName, genericName },
-          overrideAllowed: false,
-          requiresSupervisorAuth: true,
-        };
-      }
-
-      // Cross-sensitivity class match
-      for (const [classKey, classMembers] of Object.entries(DRUG_ALLERGY_MAP)) {
-        if (a.includes(classKey)) {
-          const isClassMember = classMembers.some(member => drugSearch.includes(member));
-          if (isClassMember) {
-            return {
-              passed: false,
-              ruleCode: 'RULE_2_ALLERGY',
-              ruleTitle: 'CRITICAL: Drug Class Cross-Sensitivity Detected',
-              severity: 'CRITICAL_BLOCK',
-              message: `STOP DISPENSING: Patient is allergic to ${classKey.toUpperCase()} class drugs. "${drugName}" has high cross-reactivity with this allergen.`,
-              details: { allergicClass: classKey, drugName },
-              overrideAllowed: false,
-              requiresSupervisorAuth: true,
-            };
-          }
-        }
-      }
-    }
-
-    return {
-      passed: true,
-      ruleCode: 'RULE_2_ALLERGY',
-      ruleTitle: 'Allergy Clearance Verified',
-      severity: 'INFO',
-      message: 'No cross-sensitivities detected with patient allergy profile.',
-      overrideAllowed: false,
-      requiresSupervisorAuth: false,
-    };
+  static checkAllergyCrossSensitivity(_drugName:string,_genericName:string,_patientAllergies:string[]):ClinicalSafetyCheckResult {
+    return {passed:false,ruleCode:'RULE_2_ALLERGY',ruleTitle:'Pharmacist allergy review required',severity:'WARNING_OVERRIDE_REQUIRED',message:'No validated automated allergy clearance is available. Review the patient history and appropriate clinical references.',overrideAllowed:false,requiresSupervisorAuth:true};
   }
-
-  /**
-   * Rule 3: Strict FEFO (First-Expired, First-Out) Invariant (§34.3)
-   * Ensures that if an earlier expiring batch exists with stock, later batches cannot be picked without a documented reason.
-   */
   static checkFefoCompliance(
     selectedBatch: { batchNumber: string; expiryDate: string },
     availableBatches: Array<{ batchNumber: string; expiryDate: string; stockQty: number }>

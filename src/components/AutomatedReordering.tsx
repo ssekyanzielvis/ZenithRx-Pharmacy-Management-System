@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { DrugItem, PurchaseOrder } from '../types';
 import {
   RefreshCw,
@@ -16,7 +16,7 @@ import { Badge } from './ui/Badge';
 interface AutomatedReorderingProps {
   drugs: DrugItem[];
   purchaseOrders: PurchaseOrder[];
-  onCreatePO: (po: PurchaseOrder) => void;
+  onCreatePO: (po: PurchaseOrder) => Promise<void>;
 }
 
 export const AutomatedReordering: React.FC<AutomatedReorderingProps> = ({
@@ -28,6 +28,8 @@ export const AutomatedReordering: React.FC<AutomatedReorderingProps> = ({
   const [selectedSupplier, setSelectedSupplier] = useState('GlaxoSmithKline Uganda Ltd');
   const [poSentSuccess, setPoSentSuccess] = useState(false);
 
+  const [saveError,setSaveError]=useState('');
+  const saving=useRef(false);
   const suppliers = [
     { name: 'GlaxoSmithKline Uganda Ltd', email: 'orders@gsk.co.ug' },
     { name: 'Pfizer Pharmaceuticals Uganda', email: 'orders.ug@pfizer.com' },
@@ -36,7 +38,10 @@ export const AutomatedReordering: React.FC<AutomatedReorderingProps> = ({
     { name: 'Quantum Pharma Distributors', email: 'supplies@quantumnetworks.com' },
   ];
 
-  const handleGenerateAutoPO = () => {
+  const handleGenerateAutoPO = async () => {
+    if(saving.current)return;
+    saving.current=true;setSaveError('');
+    try {
     if (lowStockDrugs.length === 0) return;
 
     const chosenSupplier = suppliers.find((s) => s.name === selectedSupplier) || suppliers[0];
@@ -58,17 +63,19 @@ export const AutomatedReordering: React.FC<AutomatedReorderingProps> = ({
       supplierEmail: chosenSupplier.email,
       dateCreated: todayISO(),
       items: poItems,
-      status: 'Sent to Supplier',
+      status: 'Draft',
       totalAmount: totalAmt,
     };
 
-    onCreatePO(newPO);
+    await onCreatePO(newPO);
     setPoSentSuccess(true);
     setTimeout(() => setPoSentSuccess(false), 4000);
+    }catch(error){setSaveError(error instanceof Error?error.message:'Purchase order save failed.');}finally{saving.current=false;}
   };
 
   return (
     <div className="space-y-6">
+      {saveError && <p role="alert">{saveError}</p>}
       {/* Title Banner */}
       <div className="bg-white text-slate-900 p-6 rounded-2xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -107,7 +114,7 @@ export const AutomatedReordering: React.FC<AutomatedReorderingProps> = ({
         <div className="bg-green-600 text-white p-4 rounded-xl font-bold text-xs flex items-center justify-between shadow-lg">
           <span className="flex items-center gap-2">
             <CheckCircle2 className="w-5 h-5" />
-            Automated Purchase Order successfully dispatched to {selectedSupplier}!
+            Purchase order draft saved for {selectedSupplier}. Supplier transmission is pending.
           </span>
           <span className="bg-slate-900 text-white px-3 py-1 rounded text-[10px]">DISPATCHED</span>
         </div>

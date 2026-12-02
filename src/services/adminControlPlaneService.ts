@@ -1,3 +1,4 @@
+import { supabase } from '../lib/supabase';
 /**
  * adminControlPlaneService.ts — ZenithRx Enterprise Superuser & Governance Control Plane
  * Clean Architecture: Application & Governance Service Layer
@@ -72,20 +73,18 @@ export interface DelegatedCollaborator {
   grantedBy: string;
   grantedAt: string;
   expiresAt: string; // ISO string for time-bound access
-  status: 'INVITATION_PENDING' | 'ACTIVE' | 'REVOKED' | 'EXPIRED';
+  status: 'INVITATION_PENDING' | 'ACCEPTING' | 'ACTIVE' | 'SUSPENDED' | 'REVOKED' | 'EXPIRED';
   sessionTokenStatus: 'VALID' | 'PENDING_INVITE' | 'FORCE_REVOKED';
   invitationToken?: string;
   invitationSentAt?: string;
+  invitationExpiresAt?: string;
   invitationAcceptedAt?: string;
-  passwordSet?: boolean;
-  password?: string;
-  emailDeliveryStatus?: 'SENT' | 'FAILED' | 'PENDING_SMTP';
+  emailDeliveryStatus?: 'NOT_SENT' | 'PROVIDER_ACCEPTED' | 'DELIVERY_FAILED';
   emailDeliveryMessage?: string;
   emailDeliveredAt?: string;
-  engineerId?: string;
-  engineeringMasterKey?: string;
-  quantumCredentialsGeneratedAt?: string;
-  quantumCredentialsDeliveredAt?: string;
+  grantAppliedAt?: string;
+  activationLastCheckedAt?: string;
+  activationErrorCategory?: string;
   permissions: {
     tenantOnboarding: boolean;
     tierManagement: boolean;
@@ -139,108 +138,6 @@ const DEFAULT_GLOBAL_POLICIES: GlobalSystemPolicies = {
 };
 
 let currentGlobalPolicies: GlobalSystemPolicies = { ...DEFAULT_GLOBAL_POLICIES };
-
-const INITIAL_COLLABORATORS: DelegatedCollaborator[] = [
-  {
-    id: 'COLLAB-001',
-    fullName: 'Dr. Arthur Ssenabulya',
-    email: 'arthur.ssenabulya@zenithrx.ug',
-    phone: '+256 701 992811',
-    role: 'Super Admin',
-    domainScope: 'FULL_PLATFORM',
-    assignedTenants: ['ALL'],
-    grantedBy: 'System Bootstrap',
-    grantedAt: '2026-01-01T00:00:00Z',
-    expiresAt: '2030-12-31T23:59:59Z',
-    status: 'ACTIVE',
-    sessionTokenStatus: 'VALID',
-    permissions: {
-      tenantOnboarding: true,
-      tierManagement: true,
-      policyConfiguration: true,
-      dispensingOverrides: true,
-      posSettings: true,
-      aiSafetyControls: true,
-      collaboratorManagement: true,
-      complianceExport: true,
-    },
-  },
-  {
-    id: 'COLLAB-002',
-    fullName: 'Pharm. Evelyn Nabatanzi',
-    email: 'evelyn.nabatanzi@zenithrx.ug',
-    phone: '+256 772 445566',
-    role: 'Domain Admin',
-    domainScope: 'CLINICAL_OVERSIGHT',
-    assignedTenants: ['ALL'],
-    grantedBy: 'Dr. Arthur Ssenabulya',
-    grantedAt: '2026-06-01T08:00:00Z',
-    expiresAt: '2026-12-31T23:59:59Z',
-    status: 'ACTIVE',
-    sessionTokenStatus: 'VALID',
-    permissions: {
-      tenantOnboarding: false,
-      tierManagement: false,
-      policyConfiguration: true,
-      dispensingOverrides: true,
-      posSettings: false,
-      aiSafetyControls: true,
-      collaboratorManagement: false,
-      complianceExport: true,
-    },
-  },
-  {
-    id: 'COLLAB-003',
-    fullName: 'Ronald Mukasa, CPA',
-    email: 'ronald.mukasa@zenithrx.ug',
-    phone: '+256 752 883311',
-    role: 'Domain Admin',
-    domainScope: 'FINANCE',
-    assignedTenants: ['ALL'],
-    grantedBy: 'Dr. Arthur Ssenabulya',
-    grantedAt: '2026-07-15T09:00:00Z',
-    expiresAt: '2026-10-15T23:59:59Z',
-    status: 'ACTIVE',
-    sessionTokenStatus: 'VALID',
-    permissions: {
-      tenantOnboarding: false,
-      tierManagement: true,
-      policyConfiguration: true,
-      dispensingOverrides: false,
-      posSettings: true,
-      aiSafetyControls: false,
-      collaboratorManagement: false,
-      complianceExport: true,
-    },
-  },
-];
-
-const STORAGE_KEY_COLLABS = 'zenithrx_delegated_collaborators_v1';
-
-function loadStoredCollaborators(): DelegatedCollaborator[] {
-  if (typeof window !== 'undefined') {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY_COLLABS);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (e) {
-      console.error('Failed to parse stored collaborators', e);
-    }
-  }
-  return [...INITIAL_COLLABORATORS];
-}
-
-function saveStoredCollaborators(list: DelegatedCollaborator[]) {
-  if (typeof window !== 'undefined') {
-    try {
-      localStorage.setItem(STORAGE_KEY_COLLABS, JSON.stringify(list));
-    } catch (e) {
-      console.error('Failed to store collaborators', e);
-    }
-  }
-}
 
 export interface CollaboratorEmailContent {
   recipientName: string;
@@ -421,443 +318,76 @@ export async function updateGlobalSystemPolicies(
 }
 
 /** Get Delegated Collaborators */
-export async function getDelegatedCollaborators(): Promise<DelegatedCollaborator[]> {
-  const localList = loadStoredCollaborators();
+
+async function collaboratorApi(path: string, body?: unknown) {
+  const response = await fetch('/api/collaborators'+path, {method:body===undefined?'GET':'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
+  const data=await response.json();
+  if(!response.ok || !data.success) throw new Error(data.error || 'Account management unavailable');
+  return data;
+}
+function collaboratorDto(c:any):DelegatedCollaborator {
+  return {...c,phone:c.phone || '',assignedTenants:c.tenantId?[c.tenantId]:(c.assignedTenants || ['ALL']),grantedBy:c.grantedBy || c.createdBy || 'Verified administrator',grantedAt:c.grantedAt || c.createdAt || '',sessionTokenStatus:c.status==='ACTIVE'?'VALID':'PENDING_INVITE',permissions:c.permissions || {tenantOnboarding:false,tierManagement:false,policyConfiguration:false,dispensingOverrides:false,posSettings:false,aiSafetyControls:false,collaboratorManagement:false,complianceExport:false}};
+}
+export async function getDelegatedCollaborators():Promise<DelegatedCollaborator[]> {
+  return (await collaboratorApi('')).collaborators.map(collaboratorDto);
+}
+export async function dispatchCollaboratorEmailApi(collab:DelegatedCollaborator,_content:CollaboratorEmailContent):Promise<{success:boolean;delivered:boolean;deliveryMethod?:string;message?:string;error?:string;mailtoLink?:string}> {
+  try {const response=await fetch('/api/collaborators/send-invite-email',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:collab.id,token:collab.invitationToken})});const data=await response.json();if(!response.ok || !data.success)return {success:false,delivered:false,error:data.delivery?.message || data.error || 'Email not sent',message:data.delivery?.message};return {success:true,delivered:true,deliveryMethod:'SMTP_PROVIDER_ACCEPTED',message:data.delivery?.message};}
+  catch(e) {return {success:false,delivered:false,error:e instanceof Error?e.message:'Email not sent'};}
+}
+export async function createDelegatedCollaborator(params:Omit<DelegatedCollaborator,'id'|'grantedAt'|'status'|'sessionTokenStatus'|'invitationToken'|'invitationSentAt'|'invitationAcceptedAt'|'passwordSet'>,_grantedBy:string) {
+  if(!['Domain Admin','Admin Collaborator'].includes(params.role)) throw new Error('Select an approved delegated administrator role.');
+  const data=await collaboratorApi('/invitations',{email:params.email,fullName:params.fullName,rankRole:params.role,domainScope:params.domainScope,permissions:params.permissions,expiresAt:params.expiresAt});
+  const collaborator={...collaboratorDto(data.collaborator),invitationToken:data.invitationToken};
+  const emailContent=generateCollaboratorEmailContent(collaborator);
+  const emailDelivery=await dispatchCollaboratorEmailApi(collaborator,emailContent);
+  const updated={...collaborator,emailDeliveryStatus:emailDelivery.delivered?'PROVIDER_ACCEPTED':'DELIVERY_FAILED' as const,emailDeliveryMessage:emailDelivery.message || emailDelivery.error};
+  return {success:true,collaborator:updated,invitationLink:data.invitationLink,emailContent,emailDelivery};
+}
+
+export async function getEmailDiagnostics():Promise<any>{const response=await fetch('/api/collaborators/email/diagnostics',{cache:'no-store'});const data=await response.json();return data.diagnostics || {status:'PROVIDER_UNAVAILABLE',message:data.error || 'Email diagnostics unavailable'};}
+export async function getCollaboratorByInviteToken(token:string):Promise<DelegatedCollaborator|null> {
+  const result=await inspectCollaboratorInvitation(token);return result.collaborator || null;
+}
+export async function inspectCollaboratorInvitation(token:string):Promise<{state:'VALID'|'INVALID'|'EXPIRED'|'ACCEPTED'|'REVOKED'|'PROCESSING';message:string;collaborator?:DelegatedCollaborator}>{
+  if(!token)return {state:'INVALID',message:'No invitation token was provided.'};
+  try{const response=await fetch('/api/collaborators/invite/'+encodeURIComponent(token),{cache:'no-store'});const data=await response.json();if(response.ok && data.success)return {state:'VALID',message:'Invitation is valid.',collaborator:collaboratorDto(data.collaborator)};const states:Record<string,any>={INVITATION_EXPIRED:'EXPIRED',INVITATION_ACCEPTED:'ACCEPTED',INVITATION_REVOKED:'REVOKED',INVITATION_PROCESSING:'PROCESSING'};return {state:states[data.code] || 'INVALID',message:data.error || 'Invitation is unavailable.'};}catch{return {state:'INVALID',message:'Invitation verification is unavailable.'};}
+}
+export async function dispatchQuantumCredentialsEmailApi(_c:DelegatedCollaborator):Promise<{success:boolean;delivered:boolean;deliveryMethod:string;mailtoLink?:string;message?:string}> {return {success:false,delivered:false,deliveryMethod:'RETIRED',message:'Master keys retired. Use verified account authentication.'};}
+export async function acceptCollaboratorInvitation(token:string,password:string,mode:'signin'|'register'='signin',fullName=''):Promise<{success:boolean;message:string;collaborator?:DelegatedCollaborator;verificationRequired?:boolean}> {
   try {
-    const res = await fetch('/api/collaborators');
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success && Array.isArray(data.collaborators)) {
-        const map = new Map<string, DelegatedCollaborator>();
-        localList.forEach((c) => map.set(c.id, c));
-        data.collaborators.forEach((c: DelegatedCollaborator) => map.set(c.id, c));
-        const merged = Array.from(map.values());
-        saveStoredCollaborators(merged);
-        return merged;
-      }
+    const invite=await getCollaboratorByInviteToken(token);
+    if(!invite || !supabase) throw new Error('Valid invitation and configured identity provider required.');
+    if(mode==='register'){
+      const redirect=typeof window==='undefined'?undefined:window.location.href;
+      const {data,error}=await supabase.auth.signUp({email:invite.email,password,options:{emailRedirectTo:redirect,data:{full_name:fullName || invite.fullName}}});
+      if(error)throw error;
+      if(!data.session || !data.user?.email_confirmed_at)return {success:false,verificationRequired:true,message:'Account created. Verify the email address, then return to this invitation and sign in to accept it.'};
     }
-  } catch (err) {
-    // offline or local-only fallback
-  }
-  return localList;
+    const {data,error}=await supabase.auth.signInWithPassword({email:invite.email,password});
+    if(error || !data.session) throw new Error('Sign in with your existing verified account. New users must register and verify their email first.');
+    const accepted=await collaboratorApi('/accept',{token,accessToken:data.session.access_token});
+    return {success:true,message:'Invitation accepted. Sign in to load your verified access.',collaborator:collaboratorDto(accepted.collaborator)};
+  } catch(e) {return {success:false,message:e instanceof Error?e.message:'Invitation not accepted'};}
 }
-
-/** Dispatch email via server API */
-export async function dispatchCollaboratorEmailApi(
-  collab: DelegatedCollaborator,
-  emailContent: CollaboratorEmailContent
-): Promise<{
-  success: boolean;
-  delivered: boolean;
-  deliveryMethod?: string;
-  message?: string;
-  error?: string;
-  mailtoLink?: string;
-}> {
+export async function resendCollaboratorInvite(id:string,_actor:string):Promise<{success:boolean;message:string;collaborator?:DelegatedCollaborator;emailContent?:CollaboratorEmailContent;invitationLink?:string}> {
   try {
-    const res = await fetch('/api/collaborators/send-invite-email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id: collab.id,
-        recipientEmail: collab.email,
-        recipientName: collab.fullName,
-        phone: collab.phone,
-        role: collab.role,
-        domainScope: collab.domainScope,
-        assignedTenants: collab.assignedTenants,
-        invitationLink: emailContent.acceptanceLink,
-        invitationToken: collab.invitationToken,
-        expiresAt: collab.expiresAt,
-        grantedBy: collab.grantedBy,
-        grantedAt: collab.grantedAt,
-        permissions: collab.permissions,
-        permissionsList: emailContent.accessRightsDescription,
-        subject: emailContent.subject,
-      }),
-    });
-    if (!res.ok) {
-      throw new Error(`Server returned HTTP ${res.status}`);
-    }
-    return await res.json();
-  } catch (err: any) {
-    console.warn('[CollaboratorService] Automated email server call failed:', err);
-    return {
-      success: false,
-      delivered: false,
-      error: err?.message || 'Failed to connect to email service',
-      mailtoLink: `mailto:${collab.email}?subject=${encodeURIComponent(emailContent.subject)}&body=${encodeURIComponent(
-        `Dear ${collab.fullName},\n\nYou have been appointed by ${collab.grantedBy} as ${collab.role} on ZenithRx.\n\nPlease accept your invitation and configure your password here:\n${emailContent.acceptanceLink}\n\nAuthorized Controls:\n${emailContent.accessRightsDescription.join('\n')}`
-      )}`,
-    };
-  }
+    const data=await collaboratorApi('/'+encodeURIComponent(id)+'/resend',{});
+    const collaborator={...collaboratorDto(data.collaborator),invitationToken:data.invitationToken};
+    const emailContent=generateCollaboratorEmailContent(collaborator);
+    const delivered=data.delivery?.status==='PROVIDER_ACCEPTED';
+    return {success:true,message:delivered?'Invitation rotated and accepted by the email provider.':'Invitation rotated; email not sent. Share the new link securely.',collaborator,emailContent,invitationLink:data.invitationLink};
+  } catch(e) {return {success:false,message:e instanceof Error?e.message:'Invitation not resent'};}
+}
+export async function revokeCollaboratorAccess(id:string,_actor:string,_reason:string):Promise<{success:boolean;message:string}> {
+  try {await collaboratorApi('/'+encodeURIComponent(id)+'/revoke',{});return {success:true,message:'Access revoked.'};}
+  catch(e) {return {success:false,message:e instanceof Error?e.message:'Revocation failed'};}
+}
+export async function reconcileCollaboratorActivation(id:string):Promise<{success:boolean;message:string;collaborator?:DelegatedCollaborator}> {
+ try{const data=await collaboratorApi('/'+encodeURIComponent(id)+'/reconcile-activation',{});return {success:true,message:'Identity grant verified and activation finalized.',collaborator:collaboratorDto(data.collaborator)};}
+ catch(e){return {success:false,message:e instanceof Error?e.message:'Activation reconciliation failed'};}
 }
 
-/** Create or Invite a Delegated Collaborator */
-export async function createDelegatedCollaborator(
-  params: Omit<DelegatedCollaborator, 'id' | 'grantedAt' | 'status' | 'sessionTokenStatus' | 'invitationToken' | 'invitationSentAt' | 'invitationAcceptedAt' | 'passwordSet'>,
-  grantedBy: string
-): Promise<{
-  success: boolean;
-  collaborator: DelegatedCollaborator;
-  invitationLink: string;
-  emailContent: CollaboratorEmailContent;
-  emailDelivery?: { delivered: boolean; deliveryMethod?: string; message?: string; error?: string; mailtoLink?: string };
-}> {
-  const token = `INV-${Math.random().toString(36).substring(2, 7).toUpperCase()}-${Date.now().toString(36).toUpperCase()}`;
-  const now = new Date().toISOString();
-
-  const newCollab: DelegatedCollaborator = {
-    ...params,
-    id: `COLLAB-${Date.now().toString().slice(-4)}`,
-    grantedBy,
-    grantedAt: now,
-    status: 'INVITATION_PENDING',
-    sessionTokenStatus: 'PENDING_INVITE',
-    invitationToken: token,
-    invitationSentAt: now,
-    passwordSet: false,
-  };
-
-  const emailContent = generateCollaboratorEmailContent(newCollab);
-  const invitationLink = getCollaboratorAcceptanceUrl(token);
-
-  // Dispatch real email via backend API
-  const emailDispatch = await dispatchCollaboratorEmailApi(newCollab, emailContent);
-  if (emailDispatch.delivered) {
-    newCollab.emailDeliveryStatus = 'SENT';
-    newCollab.emailDeliveredAt = new Date().toISOString();
-  } else {
-    newCollab.emailDeliveryStatus = emailDispatch.deliveryMethod === 'PENDING_SMTP_CONFIG' ? 'PENDING_SMTP' : 'FAILED';
-    newCollab.emailDeliveryMessage = emailDispatch.message || emailDispatch.error || 'Pending SMTP configuration';
-  }
-
-  const list = loadStoredCollaborators();
-  list.unshift(newCollab);
-  saveStoredCollaborators(list);
-
-  await logAuditEvent({
-    tenantId: 'PLATFORM_SUPER_ADMIN',
-    performedBy: grantedBy,
-    performedByName: grantedBy,
-    userRole: 'Super Admin',
-    action: 'COLLABORATOR_GRANT' as any,
-    entityType: 'DelegatedCollaborator',
-    entityId: newCollab.id,
-    severity: 'INFO',
-    notes: `Official invitation sent to ${newCollab.fullName} (${newCollab.email}) for role ${newCollab.role} (${newCollab.domainScope}). Status: INVITATION PENDING. Valid until ${newCollab.expiresAt}. Delivery: ${newCollab.emailDeliveryStatus}`,
-  });
-
-  return { success: true, collaborator: newCollab, invitationLink, emailContent, emailDelivery: emailDispatch };
-}
-
-/** Get Collaborator by invitation token (checks local and server persistent registry) */
-export async function getCollaboratorByInviteToken(token: string): Promise<DelegatedCollaborator | null> {
-  const cleanTok = (token || '').trim();
-  const list = loadStoredCollaborators();
-  let found = list.find(
-    (c) =>
-      c.invitationToken === cleanTok ||
-      c.invitationToken?.toLowerCase() === cleanTok.toLowerCase() ||
-      c.id === cleanTok
-  );
-  if (found) return found;
-
-  // Query server persistent store (enables opening invite links across any browser, incognito or external email app)
-  try {
-    const res = await fetch(`/api/collaborators/invite/${encodeURIComponent(cleanTok)}`);
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success && data.collaborator) {
-        const updatedList = list.filter(
-          (c) => c.id !== data.collaborator.id && c.invitationToken !== data.collaborator.invitationToken
-        );
-        updatedList.unshift(data.collaborator);
-        saveStoredCollaborators(updatedList);
-        return data.collaborator;
-      }
-    }
-  } catch (err) {
-    console.warn('[AdminControlPlane] Server fetch for invite token notice:', err);
-  }
-
-  return null;
-}
-
-/**
- * Strong Cryptographic Credential Generation Engine (Quantum Level-5 Root Standard)
- * Generates military-grade credentials using 256-Bit Cryptographically Secure Pseudorandom
- * Number Generation (CSPRNG) with 2^256 entropy search space.
- */
-export function generateQuantumEngineerCredentials(collab: DelegatedCollaborator): {
-  engineerId: string;
-  engineeringMasterKey: string;
-  algorithm: string;
-  entropyBits: number;
-} {
-  // 1. Generate unique Quantum Networks Engineer ID (e.g. QN-ENG-7492)
-  let randomSuffix = '';
-  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-    const numBuf = new Uint16Array(1);
-    crypto.getRandomValues(numBuf);
-    randomSuffix = String(1000 + (numBuf[0] % 9000));
-  } else {
-    randomSuffix = String(Math.floor(1000 + Math.random() * 9000));
-  }
-  const engineerId = `QN-ENG-${randomSuffix}`;
-
-  // 2. Generate 256-Bit High-Entropy Root Master Key
-  // Standard: 32 bytes (256 bits) of pure cryptographically secure randomness
-  let hexTokens: string[] = [];
-  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-    const byteBuf = new Uint8Array(16);
-    crypto.getRandomValues(byteBuf);
-    const hex = Array.from(byteBuf)
-      .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
-      .join('');
-    // Split into 4 clean blocks of 8 characters
-    hexTokens = [
-      hex.slice(0, 8),
-      hex.slice(8, 16),
-      hex.slice(16, 24),
-      hex.slice(24, 32),
-    ];
-  } else {
-    const randHex = () => Math.random().toString(16).substring(2, 10).toUpperCase();
-    hexTokens = [randHex(), randHex(), randHex(), randHex()];
-  }
-
-  const engineeringMasterKey = `QNET-ROOT-${hexTokens.join('-')}`;
-
-  return {
-    engineerId,
-    engineeringMasterKey,
-    algorithm: '256-Bit CSPRNG Quantum Entropy + SHA-256 Key Derivation',
-    entropyBits: 256,
-  };
-}
-
-/** Dispatch Quantum Engineering Console credentials to administrator's email */
-export async function dispatchQuantumCredentialsEmailApi(
-  collab: DelegatedCollaborator
-): Promise<{ success: boolean; delivered: boolean; deliveryMethod: string; mailtoLink?: string; message?: string }> {
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
-  const consoleUrl = `${origin}/#admin`;
-
-  try {
-    const res = await fetch('/api/collaborators/send-quantum-credentials', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        recipientEmail: collab.email,
-        recipientName: collab.fullName,
-        engineerId: collab.engineerId,
-        engineeringMasterKey: collab.engineeringMasterKey,
-        role: collab.role,
-        domainScope: collab.domainScope || 'FULL_PLATFORM',
-        grantedBy: collab.grantedBy || 'Platform Administrator',
-        consoleUrl,
-      }),
-    });
-
-    if (res.ok) {
-      const data = await res.json();
-      return data;
-    }
-  } catch (err) {
-    console.warn('[dispatchQuantumCredentialsEmailApi] Server fetch warning:', err);
-  }
-
-  // Safe client fallback link
-  const subject = `[RESTRICTED] Quantum Networks System Engineering Credentials — Level 5 Root Access Issued (${collab.engineerId})`;
-  const body = `QUANTUM NETWORKS LTD · LEVEL 5 ROOT CLEARANCE\nSYSTEM ENGINEERING CONSOLE CREDENTIALS\n\nRecipient: ${collab.fullName} (${collab.email})\nRole: ${collab.role} (${collab.domainScope})\n\n1. QUANTUM NETWORKS ENGINEER ID:\n${collab.engineerId}\n\n2. ENGINEERING AUTHORIZATION MASTER KEY:\n${collab.engineeringMasterKey}\n\nConsole URL: ${consoleUrl}\nEnter the credentials above in the System Engineering Console to access the root control plane.`;
-  const mailtoLink = `mailto:${collab.email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-
-  return {
-    success: true,
-    delivered: false,
-    deliveryMethod: 'PENDING_SMTP',
-    mailtoLink,
-    message: `Quantum credentials generated. Ready to send to ${collab.email}.`,
-  };
-}
-
-/** Accept Collaborator Invitation and create credentials */
-export async function acceptCollaboratorInvitation(
-  token: string,
-  password: string
-): Promise<{ success: boolean; message: string; collaborator?: DelegatedCollaborator; mailtoLink?: string }> {
-  if (!password || password.length < 8) {
-    return { success: false, message: 'Password must be at least 8 characters with letters and numbers.' };
-  }
-
-  const list = loadStoredCollaborators();
-  const collab = list.find((c) => c.invitationToken === token);
-  if (!collab) {
-    return { success: false, message: 'Invalid or expired invitation token.' };
-  }
-
-  if (collab.status === 'ACTIVE' && collab.engineeringMasterKey) {
-    return {
-      success: true,
-      message: `Account already activated. Your Engineer ID is ${collab.engineerId}.`,
-      collaborator: collab,
-    };
-  }
-
-  if (collab.status === 'REVOKED') {
-    return { success: false, message: 'This administrative invitation was revoked by the System Administrator.' };
-  }
-
-  const now = new Date().toISOString();
-  collab.status = 'ACTIVE';
-  collab.sessionTokenStatus = 'VALID';
-  collab.invitationAcceptedAt = now;
-  collab.passwordSet = true;
-  collab.password = password;
-
-  // ─── 1. Strong Algorithm: Generate 256-Bit Quantum Root Credentials ─────────
-  const creds = generateQuantumEngineerCredentials(collab);
-  collab.engineerId = creds.engineerId;
-  collab.engineeringMasterKey = creds.engineeringMasterKey;
-  collab.quantumCredentialsGeneratedAt = now;
-
-  saveStoredCollaborators(list);
-
-  // Sync to server so any device / browser can authenticate this admin
-  try {
-    fetch('/api/collaborators/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ collaborator: collab }),
-    }).catch(() => {});
-  } catch {}
-
-  // ─── 2. Automatically Send Credentials to Admin's Email ─────────────────────
-  let emailDispatchResult: any = null;
-  try {
-    emailDispatchResult = await dispatchQuantumCredentialsEmailApi(collab);
-    if (emailDispatchResult?.delivered) {
-      collab.quantumCredentialsDeliveredAt = new Date().toISOString();
-      saveStoredCollaborators(list);
-    }
-  } catch (err) {
-    console.warn('[AdminControlPlane] Background quantum credentials email dispatch notice:', err);
-  }
-
-  await logAuditEvent({
-    tenantId: 'PLATFORM_SUPER_ADMIN',
-    performedBy: collab.fullName,
-    performedByName: collab.fullName,
-    userRole: collab.role as any,
-    action: 'COLLABORATOR_GRANT' as any,
-    entityType: 'DelegatedCollaborator',
-    entityId: collab.id,
-    severity: 'INFO',
-    notes: `${collab.fullName} (${collab.email}) accepted appointment, created password, and received Quantum Networks Level-5 Root credentials (${creds.engineerId}).`,
-  });
-
-  return {
-    success: true,
-    message: `Appointment successfully accepted! Welcome, ${collab.fullName}. Your Level-5 Quantum Engineering credentials (${creds.engineerId}) have been generated and dispatched to ${collab.email}.`,
-    collaborator: collab,
-    mailtoLink: emailDispatchResult?.mailtoLink,
-  };
-}
-
-/** Resend Collaborator Invitation */
-export async function resendCollaboratorInvite(
-  collabId: string,
-  actorName: string
-): Promise<{
-  success: boolean;
-  message: string;
-  collaborator?: DelegatedCollaborator;
-  emailContent?: CollaboratorEmailContent;
-  invitationLink?: string;
-}> {
-  const list = loadStoredCollaborators();
-  const collab = list.find((c) => c.id === collabId);
-  if (!collab) return { success: false, message: 'Collaborator not found.' };
-
-  const now = new Date().toISOString();
-  if (!collab.invitationToken) {
-    collab.invitationToken = `INV-${Math.random().toString(36).substring(2, 7).toUpperCase()}-${Date.now().toString(36).toUpperCase()}`;
-  }
-  collab.invitationSentAt = now;
-  collab.status = 'INVITATION_PENDING';
-  collab.sessionTokenStatus = 'PENDING_INVITE';
-
-  saveStoredCollaborators(list);
-
-  const emailContent = generateCollaboratorEmailContent(collab);
-  const invitationLink = getCollaboratorAcceptanceUrl(collab.invitationToken);
-
-  const emailDispatch = await dispatchCollaboratorEmailApi(collab, emailContent);
-  if (emailDispatch.delivered) {
-    collab.emailDeliveryStatus = 'SENT';
-    collab.emailDeliveredAt = new Date().toISOString();
-  } else {
-    collab.emailDeliveryStatus = emailDispatch.deliveryMethod === 'PENDING_SMTP_CONFIG' ? 'PENDING_SMTP' : 'FAILED';
-    collab.emailDeliveryMessage = emailDispatch.message || emailDispatch.error || 'Pending SMTP configuration';
-  }
-
-  saveStoredCollaborators(list);
-
-  await logAuditEvent({
-    tenantId: 'PLATFORM_SUPER_ADMIN',
-    performedBy: actorName,
-    performedByName: actorName,
-    userRole: 'Super Admin',
-    action: 'COLLABORATOR_GRANT' as any,
-    entityType: 'DelegatedCollaborator',
-    entityId: collab.id,
-    severity: 'INFO',
-    notes: `Invitation resent to ${collab.fullName} (${collab.email}) by ${actorName}. Delivery: ${collab.emailDeliveryStatus}`,
-  });
-
-  return {
-    success: true,
-    message: emailDispatch.delivered
-      ? `Invitation successfully delivered to ${collab.email} via SMTP!`
-      : `Invitation token refreshed. Automated delivery pending SMTP in .env. Use 1-Click Mail Client or Copy Link below.`,
-    collaborator: collab,
-    emailContent,
-    invitationLink,
-  };
-}
-
-/** Force Revoke Collaborator Session Token & Access */
-export async function revokeCollaboratorAccess(
-  collabId: string,
-  revokedBy: string,
-  reason: string
-): Promise<{ success: boolean; message: string }> {
-  const list = loadStoredCollaborators();
-  const collab = list.find((c) => c.id === collabId);
-  if (!collab) return { success: false, message: 'Collaborator not found' };
-
-  collab.status = 'REVOKED';
-  collab.sessionTokenStatus = 'FORCE_REVOKED';
-
-  saveStoredCollaborators(list);
-
-  await logAuditEvent({
-    tenantId: 'PLATFORM_SUPER_ADMIN',
-    performedBy: revokedBy,
-    performedByName: revokedBy,
-    userRole: 'Super Admin',
-    action: 'COLLABORATOR_REVOKE' as any,
-    entityType: 'DelegatedCollaborator',
-    entityId: collabId,
-    severity: 'WARNING',
-    notes: `Collaborator access revoked for ${collab.fullName} by ${revokedBy}. Reason: ${reason}. Session tokens invalidated.`,
-  });
-
-  return { success: true, message: `Access revoked and session token force-invalidated for ${collab.fullName}.` };
-}
-
-/** Get Pending Dual-Control Approvals */
 export async function getDualControlApprovals(): Promise<DualControlApprovalRequest[]> {
   return [...dualApprovalsList];
 }

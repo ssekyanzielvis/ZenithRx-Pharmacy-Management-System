@@ -2,6 +2,7 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Outfit:wght@400;600;700;800;900&family=JetBrains+Mono:wght@400;600;700&display=swap');
 
 @import "tailwindcss";
+@import "./design-system.css";
 @source "../src";
 @source "../../src";
 @source "../patient";
@@ -18,7 +19,7 @@
 /* ============================================================
    ZenithRx PMS — "Clinical Calm" Medical Workstation Design System
    75% Clinical White/Light Space (#FFFFFF on #F5FAF8)
-   15% Medical Green Primary (#20A66A)
+   15% Medical Green Primary (#096b4d)
    7% Clinical Blue Secondary (#2F80C9)
    3% Semantic Alerts (Amber #E5A11A | Red #D64545)
    Text: Soft Clinical Charcoal (#263B33) | Border: Clean Subtle (#E3ECE8)
@@ -27,7 +28,7 @@
 /* --- CSS Custom Properties (Design Tokens) --- */
 :root {
   /* Brand Core Identity — Clinical Calm */
-  --color-brand-green:   #20A66A; /* Medical Green: Primary actions, dispensing, active tabs, brand */
+  --color-brand-green:   #096b4d; /* Medical Green: Primary actions, dispensing, active tabs, brand */
   --color-brand-green-subtle: #E8F7F0; /* Soft green tint for active sidebar and row selection */
   --color-brand-blue:    #2F80C9; /* Clinical Blue: Patient details, clinical info, reports, calm navigation */
   --color-brand-white:   #FFFFFF; /* Pure Surface: Cards, tables, forms, modals, popovers */
@@ -40,14 +41,14 @@
   --color-brand-text-muted: #5E7A70; /* Secondary text: Soft readable muted sage-slate */
 
   /* Semantic Alert System (Used Strictly for Meaningful Signals) */
-  --color-status-success: #20A66A; /* Available / Verified / Completed */
+  --color-status-success: #096b4d; /* Available / Verified / Completed */
   --color-status-info:    #2F80C9; /* Clinical Data / Informational / Active Sync */
   --color-status-warning: #E5A11A; /* Attention / Low Stock / Near-Expiry (<90 days) */
   --color-status-danger:  #D64545; /* Critical / Expired (0 days) / Out of Stock / Severe Allergy */
 
   /* Aliases for Component Compatibility */
-  --color-brand-primary: #20A66A;
-  --color-brand-accent:  #20A66A;
+  --color-brand-primary: #096b4d;
+  --color-brand-accent:  #096b4d;
   --color-brand-slate:   #263B33;
 
   /* Standardized Typography Scale */
@@ -400,3 +401,5 @@ html, body {
   padding-top: clamp(0.8cm, 2.5vh, 1.2cm) !important;
   padding-bottom: clamp(0.8cm, 2.5vh, 1.2cm) !important;
 }
+
+/* Phase 7 shared, accessible component foundations. */

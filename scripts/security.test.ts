@@ -1,11 +1,24 @@
+import {testPatientStore} from './phase2/patient-test-store';
+import { registerCollaboratorRoutes } from '../collaboratorRoutes';
+import { verifyEmailIdentity } from '../src/services/verifiedIdentity';
 import express from 'express';
 import { signToken, registerAuthRoutes, requireAuth } from '../authRoutes';
 import { registerSyncRoutes } from '../syncRoutes';
+import {collaboratorStore} from '../collaboratorStore';
 
 process.env.AUTH_SECRET = process.env.AUTH_SECRET || 'test-secret-123';
 process.env.QUANTUM_ENGINEERING_MASTER_KEY = process.env.QUANTUM_ENGINEERING_MASTER_KEY || 'test-master-key-9876';
 process.env.QUANTUM_ENGINEER_DEFAULT_ID = process.env.QUANTUM_ENGINEER_DEFAULT_ID || 'QN-ENG-8801';
 
+const tenantA='11111111-1111-4111-8111-111111111111';
+const tenantB='22222222-2222-4222-8222-222222222222';
+const users=new Map<string,any>();
+function identity(id:string,role='staff',rank='Pharmacy Owner',tenant:string|undefined=tenantA) {
+ const u={id,email:id+'@test.invalid',email_confirmed_at:new Date().toISOString(),app_metadata:{zenithrx:{active:true,version:1,role,rank_role:rank,tenant_id:tenant}},user_metadata:{}};users.set(id,u);return u;
+}
+identity('x'); identity('staff-1'); identity('other-owner','staff','Pharmacy Owner',tenantB); identity('cashier','staff','POS Cashier / Dispenser');identity('admin','quantum_admin','Super Admin',undefined);
+const provider={verify:async(token:string)=>users.get(token)||null,getUser:async(id:string)=>users.get(id)||null,password:async()=>null,setGrant:async(id:string,grant:any)=>{users.get(id).app_metadata.zenithrx=grant;}};
+const claims=(id:string)=>({sub:id,role:users.get(id).app_metadata.zenithrx.role,tenantId:users.get(id).app_metadata.zenithrx.tenant_id,rankRole:users.get(id).app_metadata.zenithrx.rank_role,version:1});
 const PORT = 3055;
 const BASE = process.env.BASE || `http://127.0.0.1:${PORT}`;
 const SECRET = process.env.AUTH_SECRET;
@@ -43,15 +56,10 @@ const SUPPLIERS = 'zenithrx_suppliers_v1';
 const REGISTRY = 'zenithrx_certified_pharmacies_v1';
 
 async function ensureServer() {
-  try {
-    const res = await fetch(`${BASE}/api/health`);
-    if (res.ok) return;
-  } catch {
-    // start local express
-  }
   const app = express();
   app.use(express.json());
-  registerAuthRoutes(app);
+  registerAuthRoutes(app,provider,testPatientStore());
+  registerCollaboratorRoutes(app);
   registerSyncRoutes(app);
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
   app.post('/api/ai/counseling', requireAuth(), (_req, res) => res.json({ ok: true }));
@@ -88,10 +96,10 @@ async function ensureServer() {
   check('payment webhook is NOT blocked by token auth', !JSON.stringify(wh.data).includes('Authentication required'), JSON.stringify(wh.data));
 
   console.log('\n— Token integrity —');
-  const good = signToken({ sub: 'x', role: 'staff' }, 60, SECRET);
+  const good = signToken(claims('x'), 60, SECRET);
   check('valid staff token accepted', (await snapshot(good)).status === 200);
-  check('token signed with wrong secret rejected', (await snapshot(signToken({ sub: 'x', role: 'staff' }, 60, 'wrong'))).status === 401);
-  check('expired token rejected', (await snapshot(signToken({ sub: 'x', role: 'staff' }, -10, SECRET))).status === 401);
+  check('token signed with wrong secret rejected', (await snapshot(signToken(claims('x'), 60, 'wrong'))).status === 401);
+  check('expired token rejected', (await snapshot(signToken(claims('x'), -10, SECRET))).status === 401);
   const [body, sig] = good.split('.');
   const forgedBody = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(body, 'base64url').toString()), role: 'quantum_admin' })).toString('base64url');
   check('role-escalated payload (bad signature) rejected', (await snapshot(`${forgedBody}.${sig}`)).status === 401);
@@ -127,74 +135,100 @@ async function ensureServer() {
   check('legacy hardcoded keys rejected', (await api('/api/auth/admin/login', { body: { employeeId: 'QN-ENG-8801', key: 'QUANTUM-SYS-2026' } })).status === 401);
   check('right key + wrong engineer id rejected', (await api('/api/auth/admin/login', { body: { employeeId: 'HACKER-1', key: MASTER } })).status === 401);
   const adm = await api('/api/auth/admin/login', { body: { employeeId: 'QN-ENG-8801', key: MASTER } });
-  check('admin login with correct credentials', adm.status === 200 && !!adm.data.token);
-  const ADMIN = adm.data.token as string;
-  const staff = signToken({ sub: 'staff-1', role: 'staff', tenantId: 't1' }, 300, SECRET);
+  check('configured legacy key is also rejected', adm.status === 401);
+  const verifiedAdmin=await api('/api/auth/staff/exchange',{body:{accessToken:'admin'}});
+  check('verified administrator exchange succeeds',verifiedAdmin.status===200 && !!verifiedAdmin.data.token);
+  const ADMIN = verifiedAdmin.data.token as string;
+  const staff = signToken(claims('staff-1'), 300, SECRET);
 
-  console.log('\n— Role-based access to shared data —');
-  check('staff can write order queue', (await put(ORDERS, [{ id: 'o1', patient_id: idA, status: 'Placed' }, { id: 'o2', patient_id: idB, status: 'Placed' }], staff)).status === 200);
-  check('staff can write supplier data', (await put(SUPPLIERS, [{ id: 's1', name: 'Acme' }], staff)).status === 200);
-  check('staff CANNOT write registry (admin-only)', (await put(REGISTRY, [{ id: 'r1' }], staff)).status === 403);
-  check('admin can write registry', (await put(REGISTRY, [{ id: 'r1', name: 'Test Pharmacy' }], ADMIN)).status === 200);
-  check('patient CANNOT write staff data (403)', (await put(SUPPLIERS, [{ id: 'evil' }], A)).status === 403);
-  check('patient CANNOT write admin data (403)', (await put(REGISTRY, [{ id: 'evil' }], A)).status === 403);
-  const snapA = await snapshot(A);
-  check('patient snapshot hides staff-only keys', snapA.data.keys[SUPPLIERS] === undefined);
-  check('patient can read public registry', snapA.data.keys[REGISTRY] !== undefined);
+  console.log('\nPhase 2: critical data cannot use generic synchronization');
+  for(const key of [ORDERS,SUPPLIERS,REGISTRY,INBOX,'zenithrx_prescriptions_lifecycle','zenithrx_pos_transactions','zenithrx_inventory']) {
+    for(const [label,token] of [['staff',staff],['patient',A],['admin',ADMIN]]) {
+      check(label+' cannot mirror critical collection '+key,(await put(key,[{id:'test'}],token)).status===403);
+    }
+    check('critical collection absent from snapshot '+key,parse(await snapshot(staff),key)===undefined);
+  }
+  const articleKey='zenithrx_health_articles_v1';
+  check('staff cannot publish public reference content',(await put(articleKey,[],staff)).status===403);
+  check('patient cannot publish public reference content',(await put(articleKey,[],A)).status===403);
+  check('administrator can publish reference content',(await put(articleKey,[{id:'reference',title:'Test article'}],ADMIN)).status===200);
+  check('patient can read public reference content',parse(await snapshot(A),articleKey)?.[0]?.id==='reference');
+  check('patient cannot read another patient API orders',(await api('/api/patient/orders/'+idB,{token:A})).status===403);
+  const noTok=await fetch(BASE+'/api/sync/stream');
+  check('stream without token rejected',noTok.status===401);
 
-  console.log('\n— Patient data isolation —');
-  const ordersA = parse(snapA, ORDERS) as any[];
-  check('patient A sees only own orders', ordersA.length === 1 && ordersA[0].id === 'o1');
-  const ordersB = parse(await snapshot(B), ORDERS) as any[];
-  check('patient B sees only own orders', ordersB.length === 1 && ordersB[0].id === 'o2');
+  console.log('\nVerified identity regression cases');
+  check('invalid provider credentials rejected',(await api('/api/auth/staff/exchange',{body:{accessToken:'invalid'}})).status===403);
+  const unapproved=identity('unapproved');unapproved.app_metadata={};unapproved.user_metadata={role:'Super Admin',is_super_admin:true};
+  check('signup metadata cannot elevate role',(await api('/api/auth/staff/exchange',{body:{accessToken:'unapproved'}})).status===403);
+  check('unauthorized collaborator creation rejected',(await api('/api/collaborators/invitations',{body:{email:'person@test.invalid',rankRole:'Super Admin'}})).status===401);
+  const cashier=signToken(claims('cashier'),300,SECRET);
+  check('cashier cannot create collaborators',(await api('/api/collaborators/invitations',{token:cashier,body:{email:'person@test.invalid',rankRole:'Super Admin'}})).status===403);
+  check('owner cannot grant administrator',(await api('/api/collaborators/invitations',{token:staff,body:{email:'person@test.invalid',rankRole:'Super Admin'}})).status===403);
+  check('owner cannot grant another tenant',(await api('/api/collaborators/invitations',{token:staff,body:{email:'person@test.invalid',rankRole:'Assistant Pharmacist',tenantId:tenantB}})).status===403);
+  check('plaintext credential fields rejected',(await api('/api/collaborators/invitations',{token:ADMIN,body:{email:'person@test.invalid',rankRole:'Super Admin',password:'never-store-this'}})).status===400);
+  const platformInvite=await api('/api/collaborators/invitations',{token:ADMIN,body:{email:'platform@test.invalid',fullName:'Platform Delegate',rankRole:'Domain Admin',domainScope:'CLINICAL_OVERSIGHT',permissions:{policyConfiguration:true,aiSafetyControls:true,collaboratorManagement:false}}});
+  check('verified Super Admin can invite scoped platform administrator',platformInvite.status===201 && platformInvite.data.collaborator?.domainScope==='CLINICAL_OVERSIGHT');
+  const platformInvitee=identity('platform');platformInvitee.email='platform@test.invalid';platformInvitee.app_metadata={};
+  check('scoped platform invitation can be accepted',(await api('/api/collaborators/accept',{body:{token:platformInvite.data.invitationToken,accessToken:'platform'}})).status===200);
+  const platformSession=await api('/api/auth/staff/exchange',{body:{accessToken:'platform'}});
+  check('delegated administrator is not elevated to Super Admin',platformSession.status===200 && platformSession.data.role==='platform_admin' && platformSession.data.profile?.isSuperAdmin===false && platformSession.data.profile?.domainScope==='CLINICAL_OVERSIGHT');
+  check('duplicate active platform invitation is rejected',(await api('/api/collaborators/invitations',{token:ADMIN,body:{email:'platform@test.invalid',rankRole:'Domain Admin',domainScope:'CLINICAL_OVERSIGHT',permissions:{}}})).status===409);
+  check('legacy collaborator synchronization retired',(await api('/api/collaborators/sync',{token:ADMIN,body:{}})).status===410);
+  const invite=await api('/api/collaborators/invitations',{token:staff,body:{email:'invitee@test.invalid',rankRole:'Assistant Pharmacist',tenantId:tenantA}});
+  check('authorized owner can issue invitation',invite.status===201 && !!invite.data.invitationToken);
+  check('invitation list does not disclose tokens',!JSON.stringify((await api('/api/collaborators',{token:staff})).data).includes(invite.data.invitationToken));
+  check('wrong identity cannot accept invitation',(await api('/api/collaborators/accept',{body:{token:invite.data.invitationToken,accessToken:'cashier'}})).status===403);
+  const invitee=identity('invitee');invitee.app_metadata={};
+  check('verified addressed identity accepts invitation',(await api('/api/collaborators/accept',{body:{token:invite.data.invitationToken,accessToken:'invitee'}})).status===200);
+  check('invitation cannot be replayed',(await api('/api/collaborators/accept',{body:{token:invite.data.invitationToken,accessToken:'invitee'}})).status===409);
+  const resendOriginal=await api('/api/collaborators/invitations',{token:staff,body:{email:'resend@test.invalid',rankRole:'Assistant Pharmacist',tenantId:tenantA}});
+  const resent=await api('/api/collaborators/'+resendOriginal.data.collaborator.id+'/resend',{token:staff,body:{}});
+  check('resend rotates invitation token even when provider is unavailable',resent.status===200 && resent.data.invitationToken!==resendOriginal.data.invitationToken);
+  check('replaced invitation token is invalid',(await api('/api/collaborators/invite/'+resendOriginal.data.invitationToken)).status===404);
+  check('immediate repeated resend is rate limited',(await api('/api/collaborators/'+resendOriginal.data.collaborator.id+'/resend',{token:staff,body:{}})).status===429);
+  const revokedInvite=await api('/api/collaborators/invitations',{token:staff,body:{email:'revoked@test.invalid',rankRole:'Assistant Pharmacist',tenantId:tenantA}});
+  check('authorized owner can revoke pending invitation',(await api('/api/collaborators/'+revokedInvite.data.collaborator.id+'/revoke',{token:staff,body:{}})).status===200);
+  check('revoked invitation reports revoked state',(await api('/api/collaborators/invite/'+revokedInvite.data.invitationToken)).status===410);
+  const interrupted=await api('/api/collaborators/invitations',{token:staff,body:{email:'reconcile@test.invalid',rankRole:'Assistant Pharmacist',tenantId:tenantA}});
+  const reconcileUser=identity('reconcile');reconcileUser.email='reconcile@test.invalid';reconcileUser.app_metadata.zenithrx={active:true,version:1,role:'staff',rank_role:'Assistant Pharmacist',tenant_id:tenantA};
+  const interruptedRecord=await collaboratorStore.byId(interrupted.data.collaborator.id);if(!interruptedRecord)throw new Error('reconciliation fixture missing');interruptedRecord.status='ACCEPTING';interruptedRecord.userId='reconcile';await collaboratorStore.save(interruptedRecord,'INVITATION_PENDING');
+  const reconciled=await api('/api/collaborators/'+interruptedRecord.id+'/reconcile-activation',{token:staff,body:{}});
+  check('matching provider grant safely finalizes interrupted activation',reconciled.status===200&&reconciled.data.collaborator.status==='ACTIVE');
+  const mismatch=await api('/api/collaborators/invitations',{token:staff,body:{email:'mismatch@test.invalid',rankRole:'Assistant Pharmacist',tenantId:tenantA}});
+  const mismatchUser=identity('mismatch');mismatchUser.email='mismatch@test.invalid';mismatchUser.app_metadata.zenithrx={active:true,version:1,role:'staff',rank_role:'Finance & Claims Officer',tenant_id:tenantA};
+  const mismatchRecord=await collaboratorStore.byId(mismatch.data.collaborator.id);if(!mismatchRecord)throw new Error('mismatch fixture missing');mismatchRecord.status='ACCEPTING';mismatchRecord.userId='mismatch';await collaboratorStore.save(mismatchRecord,'INVITATION_PENDING');
+  check('reconciliation refuses a mismatched identity grant',(await api('/api/collaborators/'+mismatchRecord.id+'/reconcile-activation',{token:staff,body:{}})).status===409);
+  check('cashier cannot change inventory',(await put(SUPPLIERS,[],cashier)).status===403);
+  const other=signToken(claims('other-owner'),300,SECRET);
+  check('cross-tenant snapshot hides supplier data',parse(await snapshot(other),SUPPLIERS)===undefined);
+  check('cross-tenant personal data write denied',(await put(ORDERS,[{id:'o1',patient_id:idA,tenant_id:tenantA}],other)).status===403);
+  check('invalid OTP rejected',await verifyEmailIdentity({verifyOtp:async()=>({data:{},error:{message:'invalid'}})} as any,'a@test.invalid','123456')===null);
+  check('OTP without provider session rejected',await verifyEmailIdentity({verifyOtp:async()=>({data:{user:{email_confirmed_at:'yes'}},error:null})} as any,'a@test.invalid','123456')===null);
+  const otpSession={access_token:'verified',user:{email:'a@test.invalid',email_confirmed_at:new Date().toISOString()}};
+  check('provider-verified OTP succeeds',await verifyEmailIdentity({verifyOtp:async()=>({data:{session:otpSession,user:otpSession.user},error:null})} as any,'a@test.invalid','123456')===otpSession);
+  check('logout revokes session',(await api('/api/auth/logout',{token:cashier,body:{}})).status===200 && (await snapshot(cashier)).status===401);
+  users.get('staff-1').app_metadata.zenithrx.version++;
+  check('grant version change revokes existing token',(await snapshot(staff)).status===401);
+  const expiredUser=identity('expired-user');expiredUser.app_metadata.zenithrx.expires_at=new Date(Date.now()-1000).toISOString();
+  check('expired account grant cannot create a session',(await api('/api/auth/staff/exchange',{body:{accessToken:'expired-user'}})).status===403);
 
-  await put(ORDERS, [{ id: 'o1', patient_id: idA, status: 'HACKED-BY-PATIENT' }, { id: 'o9', patient_id: idB, status: 'Injected' }, { id: 'o3', item: 'Amoxil' }], A);
-  const staffView = parse(await snapshot(staff), ORDERS) as any[];
-  const byId = Object.fromEntries(staffView.map((o) => [o.id, o]));
-  check('patient cannot overwrite staff-controlled status', byId.o1?.status === 'Placed', JSON.stringify(byId.o1));
-  check('patient cannot inject records for another patient', byId.o9 === undefined);
-  check('patient CAN add own new order, stamped with their id', byId.o3?.patient_id === idA);
-  check("patient's write did not touch other patient's order", byId.o2?.status === 'Placed');
-  await put(ORDERS, [], A);
-  check('patient cannot delete orders by submitting an empty list', (parse(await snapshot(staff), ORDERS) as any[]).length === 3);
-
-  await put(INBOX, [{ id: 'n1', patient_id: idA, read: false }], staff);
-  await put(INBOX, [{ id: 'n1', patient_id: idA, read: true }], A);
-  check('patient can mark own notification read', (parse(await snapshot(staff), INBOX) as any[])[0].read === true);
-  await put(INBOX, [{ id: 'n1', patient_id: idA, read: false }], B);
-  check('another patient cannot modify it', (parse(await snapshot(staff), INBOX) as any[])[0].read === true);
-
-  console.log('\n— Patient API identity binding —');
-  check("patient cannot read another patient's orders (403)", (await api(`/api/patient/orders/${idB}`, { token: A })).status === 403);
-
-  console.log('\n— Live stream isolation —');
-  const events: Record<string, string> = { A: '', B: '', staff: '' };
-  const ctl = new AbortController();
-  const listen = (label: string, token: string) =>
-    fetch(`${BASE}/api/sync/stream?token=${encodeURIComponent(token)}`, { signal: ctl.signal })
-      .then(async (r) => {
-        const rd = r.body!.getReader();
-        const dec = new TextDecoder();
-        for (;;) {
-          const { value, done } = await rd.read();
-          if (done) break;
-          events[label] += dec.decode(value);
-        }
-      })
-      .catch(() => undefined);
-  const noTok = await fetch(`${BASE}/api/sync/stream`);
-  check('stream without token rejected (401)', noTok.status === 401);
-  void listen('A', A);
-  void listen('B', B);
-  void listen('staff', staff);
-  await new Promise((r) => setTimeout(r, 600));
-  await put(ORDERS, [{ id: 'o1', patient_id: idA, status: 'Dispensed' }, { id: 'o2', patient_id: idB, status: 'Placed' }], staff, 999);
-  await new Promise((r) => setTimeout(r, 600));
-  check('staff stream receives live update', events.staff.includes('Dispensed'));
-  check('patient A receives only their own update', events.A.includes('Dispensed') && !events.A.includes(idB));
-  check("patient B's stream never contains A's data", !events.B.includes('Dispensed') && !events.B.includes(idA));
-  ctl.abort();
-
+  // Storage can carry a token, but cannot supply verified authority.
+  const memoryStorage=()=>{const m=new Map<string,string>();return {get length(){return m.size;},key:(i:number)=>[...m.keys()][i]??null,getItem:(k:string)=>m.get(k)??null,setItem:(k:string,v:string)=>m.set(k,v),removeItem:(k:string)=>m.delete(k),clear:()=>m.clear()};};
+  Object.assign(globalThis,{localStorage:memoryStorage(),sessionStorage:memoryStorage(),window:{dispatchEvent:()=>true}});
+  const client=await import('../src/services/authSession');
+  client.setAuthToken(ADMIN,'quantum_admin');
+  check('stored administrator role alone grants no privileges',client.getAuthRole()===null);
+  const originalFetch=globalThis.fetch;
+  globalThis.fetch=async()=>new Response(JSON.stringify({error:'Invalid session'}),{status:401});
+  check('rejected stored token cannot authenticate',await client.validateAuthSession()===null && client.getAuthRole()===null);
+  globalThis.fetch=originalFetch;
+  let limited=false;
+  for(let i=0;i<65;i++) {
+    const response=await fetch(`${BASE}/api/auth/admin/login`,{method:'POST',headers:{'Content-Type':'application/json','X-Forwarded-For':`203.0.113.${i}`},body:'{}'});
+    if(response.status===429) {limited=!!response.headers.get('Retry-After');break;}
+  }
+  check('spoofed forwarded addresses cannot bypass rate limit',limited);
   console.log(failures ? `\n${failures} FAILED` : '\nALL PASSED');
   process.exit(failures ? 1 : 0);
 })();

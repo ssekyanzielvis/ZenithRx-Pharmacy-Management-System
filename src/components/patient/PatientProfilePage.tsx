@@ -96,9 +96,9 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
     setEditConditions(editConditions.filter((c) => c !== item));
   };
 
-  const handleSaveProfile = (e: React.FormEvent) => {
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    patientAuthService.updateProfile({
+    try {await patientAuthService.updateProfile({
       fullName: editFullName.trim(),
       district: editDistrict,
       address: editAddress.trim(),
@@ -112,6 +112,7 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
     setIsEditModalOpen(false);
     setSaveSuccessMsg('Clinical health profile updated successfully.');
     setTimeout(() => setSaveSuccessMsg(null), 4000);
+    }catch(error){setSaveSuccessMsg(error instanceof Error?error.message:'Profile update not confirmed');}
   };
 
   const handleCancelReservation = (resId: string) => {
@@ -195,7 +196,7 @@ export const PatientProfilePage: React.FC<PatientProfilePageProps> = ({
               if (onSignOut) {
                 onSignOut();
               } else {
-                patientAuthService.logout();
+                void patientAuthService.logout().catch(e=>setSaveSuccessMsg(e.message));
               }
             }}
             className="px-5 py-3 rounded-2xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-400 border border-rose-200/60 dark:border-rose-800/60 font-bold text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer active:scale-98"

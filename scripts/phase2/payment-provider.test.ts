@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import {paymentEvidence,refundEvidence,validWebhookSignature,FlutterwaveProvider} from '../../paymentProvider';
+assert.equal(validWebhookSignature(undefined,undefined),false);
+assert.equal(validWebhookSignature('bad','test-only'),false);
+assert.equal(validWebhookSignature('test-only','test-only'),true);
+const expected={provider_reference:'synthetic-reference',amount:100,currency:'UGX'};
+const valid={id:123,tx_ref:expected.provider_reference,amount:100,currency:'UGX',status:'successful'};
+assert.equal(paymentEvidence(valid,expected,'123').status,'successful');
+for(const mutation of [{amount:99},{amount:101},{amount:'NaN'},{currency:'USD'},{tx_ref:'other'},{id:124},{status:'unknown'}])assert.throws(()=>paymentEvidence({...valid,...mutation},expected,'123'));
+const refund={provider_refund_id:'456',amount:100};
+assert.equal(refundEvidence({id:456,tx_id:123,amount_refunded:100,status:'completed'},refund,'123').final,false);
+assert.equal(refundEvidence({id:456,tx_id:123,amount_refunded:100,status:'completed-mpgs'},refund,'123').final,true);
+assert.throws(()=>refundEvidence({id:456,tx_id:999,amount_refunded:100,status:'completed-mpgs'},refund,'123'));
+const provider=new FlutterwaveProvider('synthetic-only',async()=>new Response(JSON.stringify({status:'error'}),{status:500}));
+await assert.rejects(provider.verify('123'),/could not be confirmed/);
+assert.throws(()=>provider.verify('../secrets'),/Invalid provider/);
+console.log('PASS provider signature, exact payment binding, refund finality and error propagation');

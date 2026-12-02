@@ -1,3 +1,4 @@
+import { requireTenant, commitIntent } from '../services/durableOperations';
 /**
  * purchaseOrderRepository.ts — ZenithRx Purchase Order Repository
  * Clean Architecture: Infrastructure Layer
@@ -48,9 +49,7 @@ function domainStatusToDb(s: PurchaseOrder['status']): string {
 }
 
 export async function getAllPurchaseOrders(tenantId: string): Promise<PurchaseOrder[]> {
-  if (!isSupabaseConfigured || !supabase) {
-    return INITIAL_PURCHASE_ORDERS;
-  }
+  if (!isSupabaseConfigured || !supabase) throw new Error('Database unavailable; operation was not committed.');
   const { data, error } = await supabase
     .from('purchase_orders')
     .select('*, purchase_order_items(*)')
@@ -61,51 +60,10 @@ export async function getAllPurchaseOrders(tenantId: string): Promise<PurchaseOr
   return (data ?? []).map(row => dbToDomain(row as any));
 }
 
-export async function createPurchaseOrder(
-  po: PurchaseOrder,
-  tenantId: string,
-  createdBy: string
-): Promise<PurchaseOrder> {
-  if (!isSupabaseConfigured || !supabase) throw new Error('Supabase not configured');
-
-  const { data: inserted, error } = await (supabase
-    .from('purchase_orders') as any)
-    .insert({
-      tenant_id:     tenantId,
-      po_number:     po.poNumber,
-      supplier_name: po.supplierName,
-      supplier_email: po.supplierEmail,
-      status:        domainStatusToDb(po.status),
-      total_amount:  po.totalAmount,
-      created_by:    createdBy,
-    })
-    .select()
-    .single();
-
-  if (error) throw new Error(`[purchaseOrderRepository.create] ${error.message}`);
-  if (!inserted?.id) throw new Error('Failed to insert purchase order header');
-
-  if (po.items.length > 0) {
-    const items = po.items.map(item => ({
-      purchase_order_id: inserted.id,
-      drug_id:           item.drugId || null,
-      brand_name:        item.brandName,
-      current_stock:     item.currentStock,
-      order_qty:         item.orderQty,
-      unit_cost:         item.unitCost,
-    }));
-    const { error: itemErr } = await (supabase.from('purchase_order_items') as any).insert(items);
-    if (itemErr) throw new Error(`[purchaseOrderRepository.createItems] ${itemErr.message}`);
-  }
-
-  return { ...po, id: inserted.id };
+export async function createPurchaseOrder(po:PurchaseOrder,tenantId:string,_createdBy:string):Promise<PurchaseOrder> {
+ const result=await commitIntent('purchase_order_create',{supplierName:po.supplierName,supplierEmail:po.supplierEmail,items:po.items.map(i=>({drugId:i.drugId,orderQty:i.orderQty}))},tenantId);
+ return dbToDomain(result.purchaseOrder);
 }
-
-export async function updatePOStatus(id: string, status: PurchaseOrder['status']): Promise<void> {
-  if (!isSupabaseConfigured || !supabase) return;
-  const { error } = await (supabase
-    .from('purchase_orders') as any)
-    .update({ status: domainStatusToDb(status) })
-    .eq('id', id);
-  if (error) throw new Error(`[purchaseOrderRepository.updateStatus] ${error.message}`);
+export async function updatePOStatus(_id:string,_status:PurchaseOrder['status']):Promise<void> {
+ throw new Error('Purchase order status requires confirmed supplier delivery or goods receipt; no status was changed.');
 }

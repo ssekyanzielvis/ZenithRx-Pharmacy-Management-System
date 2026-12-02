@@ -150,10 +150,7 @@ export async function logAuditEvent(entry: AuditEntry): Promise<void> {
 
   MOCK_AUDIT_LOGS.unshift(newRecord);
 
-  if (!isSupabaseConfigured || !supabase) {
-    console.log('[auditRepository] AUDIT LOGGED:', entry.action, entry.entityType, entry.entityId);
-    return;
-  }
+  if (!isSupabaseConfigured || !supabase) throw new Error('Database unavailable; operation was not committed.');
 
   try {
     const { error } = await (supabase.from('audit_logs') as any).insert({
@@ -177,10 +174,7 @@ export async function logAuditEvent(entry: AuditEntry): Promise<void> {
 
 /** Fetch recent audit entries for a tenant */
 export async function getAuditLogs(tenantId?: string, limit = 100): Promise<AuditRecord[]> {
-  if (!isSupabaseConfigured || !supabase) {
-    if (!tenantId || tenantId === 'all') return MOCK_AUDIT_LOGS.slice(0, limit);
-    return MOCK_AUDIT_LOGS.filter((l) => l.tenantId === tenantId).slice(0, limit);
-  }
+  if (!isSupabaseConfigured || !supabase) throw new Error('Database unavailable; operation was not committed.');
 
   try {
     let query = supabase

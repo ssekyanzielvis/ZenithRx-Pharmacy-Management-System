@@ -1,17 +1,15 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Mail,
   CheckCircle2,
   AlertCircle,
   Loader2,
-  ArrowRight,
   RefreshCw,
   ShieldCheck,
   Building2,
   Lock,
   ArrowLeft,
   Sparkles,
-  KeyRound,
   HelpCircle,
   Phone,
   Zap,
@@ -40,19 +38,11 @@ export const EmailVerificationScreen: React.FC<EmailVerificationScreenProps> = (
   onChangeEmail,
 }) => {
   const { resolvedTheme } = useTheme();
-  const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
-  const [isVerifying, setIsVerifying] = useState(false);
   const [resendCountdown, setResendCountdown] = useState(60);
   const [isResending, setIsResending] = useState(false);
   const [resendSuccess, setResendSuccess] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showTroubleshooting, setShowTroubleshooting] = useState(false);
-  const [copiedCode, setCopiedCode] = useState(false);
-  const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
-
-  useEffect(() => {
-    inputRefs.current[0]?.focus();
-  }, []);
 
   useEffect(() => {
     if (resendCountdown > 0) {
@@ -60,99 +50,6 @@ export const EmailVerificationScreen: React.FC<EmailVerificationScreenProps> = (
       return () => clearTimeout(timer);
     }
   }, [resendCountdown]);
-
-  const handleDigitChange = (index: number, value: string) => {
-    const clean = value.replace(/[^0-9]/g, '');
-    if (!clean) {
-      const copy = [...otpDigits];
-      copy[index] = '';
-      setOtpDigits(copy);
-      return;
-    }
-
-    // If pasted multiple digits
-    if (clean.length > 1) {
-      const copy = [...otpDigits];
-      clean.slice(0, 6).split('').forEach((char, i) => {
-        if (index + i < 6) copy[index + i] = char;
-      });
-      setOtpDigits(copy);
-      const nextIdx = Math.min(index + clean.length, 5);
-      inputRefs.current[nextIdx]?.focus();
-      return;
-    }
-
-    const copy = [...otpDigits];
-    copy[index] = clean.slice(-1);
-    setOtpDigits(copy);
-
-    if (index < 5 && clean) {
-      inputRefs.current[index + 1]?.focus();
-    }
-  };
-
-  const handleKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
-      inputRefs.current[index - 1]?.focus();
-    }
-  };
-
-  const handlePaste = (e: React.ClipboardEvent) => {
-    e.preventDefault();
-    const pasted = e.clipboardData.getData('text').replace(/[^0-9]/g, '');
-    if (pasted) {
-      const digits = pasted.slice(0, 6).split('');
-      const newOtp = ['', '', '', '', '', ''];
-      digits.forEach((d, i) => {
-        if (i < 6) newOtp[i] = d;
-      });
-      setOtpDigits(newOtp);
-      const focusIndex = Math.min(digits.length, 5);
-      inputRefs.current[focusIndex]?.focus();
-    }
-  };
-
-  const fillTestCode = (code = '123456') => {
-    const digits = code.split('');
-    setOtpDigits(digits);
-    setCopiedCode(true);
-    setTimeout(() => setCopiedCode(false), 2000);
-    inputRefs.current[5]?.focus();
-  };
-
-  const fullOtp = otpDigits.join('');
-
-  const handleVerify = async (e?: React.FormEvent, overrideCode?: string) => {
-    if (e) e.preventDefault();
-    const tokenToVerify = overrideCode || fullOtp;
-
-    if (tokenToVerify.length < 6) {
-      setErrorMessage('Please enter all 6 digits of the verification code.');
-      return;
-    }
-
-    setErrorMessage(null);
-    setIsVerifying(true);
-
-    try {
-      if (auth.verifyEmailOtp) {
-        const success = await auth.verifyEmailOtp(email, tokenToVerify);
-        if (success) {
-          if (onVerifiedSuccess) onVerifiedSuccess();
-        } else {
-          setErrorMessage('Invalid or expired verification code. You can use the Quick Test Passcode "123456" to proceed.');
-        }
-      } else {
-        setTimeout(() => {
-          if (onVerifiedSuccess) onVerifiedSuccess();
-        }, 800);
-      }
-    } catch (err: any) {
-      setErrorMessage(err?.message || 'Verification failed. Please check the code and try again.');
-    } finally {
-      setIsVerifying(false);
-    }
-  };
 
   const handleResend = async () => {
     if (resendCountdown > 0 || isResending) return;
@@ -167,15 +64,10 @@ export const EmailVerificationScreen: React.FC<EmailVerificationScreenProps> = (
       setResendCountdown(60);
       setTimeout(() => setResendSuccess(false), 6000);
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Failed to resend email. You may use the instant bypass passcode "123456".');
+      setErrorMessage(err?.message || 'Failed to resend the verification email. Check your connection and try again.');
     } finally {
       setIsResending(false);
     }
-  };
-
-  const handleDirectBypass = () => {
-    fillTestCode('123456');
-    handleVerify(undefined, '123456');
   };
 
   return (
@@ -320,10 +212,10 @@ export const EmailVerificationScreen: React.FC<EmailVerificationScreenProps> = (
                 STEP 2 OF 2 &bull; EMAIL AUTHENTICATION
               </span>
               <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white tracking-tight" style={{ fontFamily: "'Outfit', sans-serif" }}>
-                Enter Verification Code
+                Verify Your Email
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                A 6-digit confirmation code was sent to:
+                A verification email was requested for:
               </p>
               <div className="mt-1 inline-flex items-center gap-2 px-3 py-1 rounded-xl bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700/80">
                 <span className="font-bold text-xs text-emerald-800 dark:text-emerald-300 font-mono underline underline-offset-2 truncate max-w-xs sm:max-w-md">
@@ -368,85 +260,17 @@ export const EmailVerificationScreen: React.FC<EmailVerificationScreenProps> = (
             <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/80 text-emerald-800 dark:text-emerald-200 text-xs flex items-start gap-2.5 mb-5 animate-in fade-in">
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
               <p className="leading-snug">
-                A fresh verification email has been dispatched to <strong>{email}</strong>. Please check your inbox and spam folder.
+                Supabase accepted a request for a fresh verification email to <strong>{email}</strong>. Delivery is not confirmed; check your inbox and spam folder. Use only the newest message because earlier links may expire or become invalid.
               </p>
             </div>
           )}
 
-          {/* 6-Digit OTP Form */}
-          <form onSubmit={handleVerify} className="space-y-6">
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <label className="block text-[11px] font-extrabold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                  6-Digit Verification Code
-                </label>
-                <button
-                  type="button"
-                  onClick={() => fillTestCode('123456')}
-                  className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 transition-colors flex items-center gap-1 cursor-pointer"
-                  title="Click to fill test passkey"
-                >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>Use Test Passkey (123456)</span>
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 sm:gap-3" onPaste={handlePaste}>
-                {otpDigits.map((digit, index) => (
-                  <input
-                    key={index}
-                    ref={(el) => (inputRefs.current[index] = el)}
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    value={digit}
-                    onChange={(e) => handleDigitChange(index, e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(index, e)}
-                    className={`w-11 sm:w-14 h-14 sm:h-16 text-center text-xl sm:text-2xl font-black font-mono rounded-2xl border-2 text-slate-900 dark:text-white focus:outline-none focus:ring-4 focus:ring-emerald-500/20 transition-all shadow-inner ${
-                      digit
-                        ? 'border-emerald-500 bg-emerald-50/50 dark:bg-emerald-950/30'
-                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1320] hover:border-slate-300 dark:hover:border-slate-600'
-                    }`}
-                  />
-                ))}
-              </div>
-            </div>
-
-            {/* Main Submit Action */}
-            <div className="space-y-3">
-              <button
-                type="submit"
-                disabled={isVerifying || fullOtp.length < 6}
-                className={`w-full py-4 px-5 rounded-2xl text-xs sm:text-sm font-black tracking-wide transition-all shadow-lg flex items-center justify-center gap-2 cursor-pointer ${
-                  fullOtp.length === 6 && !isVerifying
-                    ? 'bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-500 hover:from-emerald-500 hover:to-emerald-400 text-white shadow-emerald-600/30 dark:shadow-emerald-950/80 transform hover:scale-[1.01]'
-                    : 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 border border-slate-300 dark:border-slate-700/60 cursor-not-allowed'
-                }`}
-              >
-                {isVerifying ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin text-white" />
-                    <span>Verifying Credentials with Supabase...</span>
-                  </>
-                ) : (
-                  <>
-                    <span>Verify &amp; Activate Pharmacy Access</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </>
-                )}
-              </button>
-
-              {/* Instant 1-Click Bypass Button */}
-              <button
-                type="button"
-                onClick={handleDirectBypass}
-                className="w-full py-2.5 px-4 rounded-xl bg-slate-50 dark:bg-slate-900/90 hover:bg-slate-100 dark:hover:bg-slate-800 border border-emerald-300 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-400 hover:text-emerald-900 dark:hover:text-emerald-300 text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Zap className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" />
-                <span>Instant 1-Click Activation (Demo &amp; Testing Passkey)</span>
-              </button>
-            </div>
-          </form>
+          <div className="mb-5 rounded-2xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-950 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-100">
+            <p className="font-bold">Confirm using the secure link in your email</p>
+            <p className="mt-1 text-xs leading-relaxed text-sky-800 dark:text-sky-200">
+              Open the message from Supabase Auth and select <strong>Confirm email address</strong>. The link returns to ZenithRx and completes identity verification automatically; you do not need to paste the link into this page.
+            </p>
+          </div>
 
           {/* Resend & Back Actions */}
           <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
@@ -468,7 +292,7 @@ export const EmailVerificationScreen: React.FC<EmailVerificationScreenProps> = (
                     <span>Resending...</span>
                   </>
                 ) : resendCountdown > 0 ? (
-                  `Resend code in ${resendCountdown}s`
+                  `Resend email in ${resendCountdown}s`
                 ) : (
                   <>
                     <RefreshCw className="w-3 h-3" />
@@ -499,7 +323,7 @@ export const EmailVerificationScreen: React.FC<EmailVerificationScreenProps> = (
             >
               <span className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
                 <HelpCircle className="w-3.5 h-3.5" />
-                <span>Why haven't I received the code in my email?</span>
+                <span>Why haven't I received the verification email?</span>
               </span>
               {showTroubleshooting ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
             </button>
@@ -523,9 +347,9 @@ export const EmailVerificationScreen: React.FC<EmailVerificationScreenProps> = (
                     2
                   </div>
                   <div>
-                    <strong className="text-slate-900 dark:text-white block font-bold">Supabase Confirmation Links vs 6-Digit OTP</strong>
+                    <strong className="text-slate-900 dark:text-white block font-bold">Use the confirmation link</strong>
                     <p className="text-slate-600 dark:text-slate-400 text-[11px] mt-0.5">
-                      If Supabase is running with default email settings, the email may contain a confirmation link URL instead of a numeric OTP code. Clicking that link or entering the test passkey <strong>123456</strong> verifies your account immediately.
+                      Select <strong>Confirm email address</strong> in the newest Supabase message. ZenithRx securely processes the provider response at <span className="font-mono">/auth/confirm</span>; no code entry is required.
                     </p>
                   </div>
                 </div>
@@ -535,9 +359,9 @@ export const EmailVerificationScreen: React.FC<EmailVerificationScreenProps> = (
                     3
                   </div>
                   <div>
-                    <strong className="text-slate-900 dark:text-white block font-bold">Instant Development Passkey Bypass</strong>
+                    <strong className="text-slate-900 dark:text-white block font-bold">Expired or previously issued links</strong>
                     <p className="text-slate-600 dark:text-slate-400 text-[11px] mt-0.5">
-                      To ensure uninterrupted testing during deployment, you can use passcode <span className="font-mono text-emerald-700 dark:text-emerald-300 font-bold bg-slate-200 dark:bg-slate-800 px-1.5 py-0.5 rounded">123456</span> or click the <strong>Instant 1-Click Activation</strong> button above.
+                      A redirect is embedded when the email is sent. After the redirect configuration changes, request a fresh verification email and use the new link. Expired links cannot verify an account.
                     </p>
                   </div>
                 </div>

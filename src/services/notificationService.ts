@@ -63,12 +63,11 @@ const INITIAL_NOTIFICATIONS: SystemNotification[] = [
 const getStoredNotifications = (): SystemNotification[] => {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_NOTIFICATIONS);
-    if (raw) return JSON.parse(raw);
+    if (raw) return JSON.parse(raw).filter((notice: SystemNotification) => !INITIAL_NOTIFICATIONS.some(seed => seed.id === notice.id));
   } catch (err) {
     console.error('Error loading notifications:', err);
   }
-  saveNotificationsToStorage(INITIAL_NOTIFICATIONS);
-  return INITIAL_NOTIFICATIONS;
+  return []; // Never present seeded compliance/capacity notices as real events.
 };
 
 const saveNotificationsToStorage = (notifications: SystemNotification[]) => {

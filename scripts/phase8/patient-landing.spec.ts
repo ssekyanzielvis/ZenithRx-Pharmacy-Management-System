@@ -1,0 +1,21 @@
+import {test,expect} from './browser-test';
+import AxeBuilder from '@axe-core/playwright';
+for(const width of [390,768,1440])test(`patient welcome entry paths and accessibility at ${width}px`,async({page})=>{
+ await page.setViewportSize({width,height:900});
+ await page.route('**/api/**',route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Synthetic unavailable catalogue'})}));
+ await page.goto('/patient.html');
+ await expect(page.getByRole('heading',{level:1})).toHaveText('Less searching.More peace of mind.');
+ await expect(page.getByRole('button',{name:'Orders',exact:true})).toHaveCount(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+ const scan=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa','wcag22aa']).analyze();expect(scan.violations).toEqual([]);
+ await page.screenshot({path:`.data/phase8/patient-welcome-${width}.png`,fullPage:true});
+ await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ await expect(page.getByLabel('Phone or email',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Back to welcome page'}).click();
+ await page.getByRole('button',{name:'Create an account',exact:true}).click();
+ await expect(page.getByLabel('Full name',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Back to welcome page'}).click();
+ await page.getByRole('button',{name:'Find a medicine',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Medicine availability',exact:true})).toBeVisible();
+ await expect(page.getByText('Synthetic unavailable catalogue',{exact:true})).toBeVisible();
+});

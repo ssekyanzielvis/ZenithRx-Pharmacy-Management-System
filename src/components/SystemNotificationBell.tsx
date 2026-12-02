@@ -107,7 +107,7 @@ export const SystemNotificationBell: React.FC<SystemNotificationBellProps> = ({
       <button
         onClick={() => setIsOpen(!isOpen)}
         className="relative p-2.5 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-all"
-        title="System Notifications"
+        title="Device notices"
       >
         <Bell className="w-5 h-5" />
         {unreadCount > 0 && (
@@ -123,7 +123,7 @@ export const SystemNotificationBell: React.FC<SystemNotificationBellProps> = ({
           <div className="p-3.5 border-b border-slate-100 dark:border-slate-700 flex items-center justify-between bg-slate-50/70 dark:bg-slate-900/50">
             <div className="flex items-center gap-2">
               <span className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider">
-                System Notifications
+                Device notices
               </span>
               {unreadCount > 0 && (
                 <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">

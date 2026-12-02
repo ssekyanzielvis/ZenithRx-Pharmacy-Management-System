@@ -1,0 +1,47 @@
+# Phase 1 security remediation
+
+Date: 2026-11-11. Development branch: `audit/baseline-2026-11-10`.
+
+Local implementation is prepared; **production rollout is blocked pending staged database replay and live identity/recovery verification**. No production branch, infrastructure, database, identity account, or external email was changed. No replacement administrator was created. This report does not claim that unexecuted staging checks passed.
+
+## Changes and evidence
+
+| Confirmed defect | Change | Files |
+|---|---|---|
+| Default/master-key administrator authentication and production shortcuts | Retired key endpoint always rejects credentials. Staff and administrators exchange a provider-verified identity with an explicitly approved access grant. Demo sessions disabled. | [authRoutes.ts](../../authRoutes.ts), [securityIdentity.ts](../../securityIdentity.ts), [useAuth.ts](../../src/hooks/useAuth.ts), [AdminLoginPage.tsx](../../src/components/auth/AdminLoginPage.tsx) |
+| Browser storage and arbitrary OTPs could establish identity | OTP requires a successful provider response, confirmed addressed email and session. Stored tokens/roles confer no client authority until server validation. Account changes clear legacy application caches. | [verifiedIdentity.ts](../../src/services/verifiedIdentity.ts), [authSession.ts](../../src/services/authSession.ts), [patientAuthService.ts](../../src/services/patientAuthService.ts), [quantumAuthService.ts](../../src/services/quantumAuthService.ts) |
+| Client-defined collaborators, plaintext passwords, generated master keys | Server-authorized, hashed, expiring, single-use invitations; confirmed addressed identity required; inviter revalidated on acceptance. Owner cannot assign another tenant or platform administrator. Revocation increments live grant version. Requested account expiry is separate from invitation expiry. No local collaborator registry fallback. | [collaboratorRoutes.ts](../../collaboratorRoutes.ts), [adminControlPlaneService.ts](../../src/services/adminControlPlaneService.ts), [collaboratorService.ts](../../src/services/collaboratorService.ts), [AcceptCollaboratorInvitePage.tsx](../../src/components/auth/AcceptCollaboratorInvitePage.tsx), [QuantumAdminGate.tsx](../../src/components/admin/QuantumAdminGate.tsx) |
+| Shared synchronization leaked tenant data and trusted unverified phone ownership | Tenant-qualified storage keys, patient-ID ownership, tenant filtering, restricted clinical/inventory/finance writers, denied credential/permission synchronization. New store intentionally excludes ambiguous legacy records. | [syncRoutes.ts](../../syncRoutes.ts), [rolePermissions.ts](../../src/lib/rolePermissions.ts) |
+| Privileged API operations trusted caller ownership fields | Live server session validation; explicit role gates; patient order/consultation tenant checks; payment ownership; file ownership bound to server identity. Patient file uploads use a server-generated patient prefix and existing receiving pharmacy. Missing ownership persistence fails explicitly. | [server.ts](../../server.ts) |
+| API responses could be replayed from service-worker caches | Private APIs use network-only requests and no-store responses; cache versions advanced to purge old caches. | [public/sw.js](../../public/sw.js), [patient/public/sw.js](../../patient/public/sw.js), [authRoutes.ts](../../authRoutes.ts) |
+| Signup metadata and permissive RLS could grant access | Forward migration uses live confirmed identity-provider grants, replaces permissive policies, removes automatic signup privilege assignment, restricts security-definer RPC execution. Explicit published reference/service reads retained. | [migration 042](../../supabase/migrations/042_verified_identity_boundaries.sql) |
+
+Sessions use versioned signed tokens with unique IDs, bounded lifetime, live provider grant checks and local durable revocation records. Authentication/invitation routes have socket-IP rate limits; arbitrary forwarded headers do not establish client IP. Security events include issuance, denial, invitation changes and revocation, without credential values. Production requires a configured signing secret of at least 32 characters; use cryptographically random material.
+
+## Verification
+
+| Check | Result |
+|---|---|
+| Dependency installation | Reused Phase 0 installed root/patient dependencies; no dependency upgrades |
+| Root TypeScript `npm.cmd run lint` | Passed, exit 0 |
+| Patient TypeScript `tsc --noEmit -p patient/tsconfig.json` | Passed, exit 0 |
+| Root PMS/server build, patient-entry build, standalone patient build | Final `npm.cmd run build:all` and patient `npm.cmd run build` passed, exit 0 |
+| Existing security suite, extended in [security.test.ts](../../scripts/security.test.ts) | Final `npm.cmd run test:security` passed, exit 0; includes the actual-server suite |
+| Actual Express middleware [server-security.test.ts](../../scripts/server-security.test.ts) | Eight checks passed: anonymous collaborator/sync/file/order/payment access rejected; retired administrator credentials rejected; private responses not cached |
+| SQL regression [security-rls.test.sql](../../scripts/security-rls.test.sql) | Added, **not executed**: local PostgreSQL/Docker unavailable |
+| Live Supabase login, OTP delivery, password recovery, SMTP and R2 | **Not executed**; external identity and storage services were not contacted by tests |
+
+The extended suite exercises invalid/default credentials, verified administrator exchange, invalid and valid provider OTP responses, forged browser roles, token signatures/expiration, expired account grants, collaborator authorization/escalation, single-use acceptance, cross-role writes, cross-tenant snapshots/writes, patient isolation, SSE filtering, logout/version revocation and forwarded-IP rate-limit bypass attempts. Identity-provider responses are controlled test doubles; patient password registration/login and Express/sync/invitation handlers are real local implementations. Legacy generic API routes in the original suite are stubs; the separate real-server suite covers actual middleware wiring.
+
+Failures retained: initial TypeScript test launch failed with Windows sandbox `uv_os_get_passwd`/`ENOMEM`; all three initial builds failed with sandbox directory access/config resolution errors. Approved runs outside the sandbox passed. First expanded suite failed its positive OTP fixture because `data.user` was absent; production validation was not relaxed, the fixture was corrected. Build warnings include large PMS chunks and the standalone patient's empty `vendor-motion` chunk. Diff whitespace checking initially found two new patient-service lines (corrected) and two pre-existing lines in migration 041 (preserved).
+
+## Remaining risks and required verification
+
+1. **Release blocker — RLS replay:** migration 042 has not been executed. It changes every application table policy and restricts security-definer RPCs. Unknown unscoped tables are administrator-only. Review the resulting table/role matrix and exercise POS, prescription processing, stock updates, public catalogs, patient orders and approved finance flows against staging. Resolve any legitimate workflow denial before deployment. Existing legacy text tenant identifiers require reviewed mapping; do not grant a universal bypass.
+2. **Release blocker — account continuity:** historical profiles are not trusted grants. Operators must review existing accounts and provision grants and display profiles before cutover, then verify login and recovery for actual staff/admin roles. Signup no longer fabricates a privileged profile. Scoped platform roles (`Admin Collaborator`/`Domain Admin`) cannot silently become Super Admin; their supported scope needs explicit review. Unsupported grants fail visibly.
+3. **Release blocker — data continuity:** review and import legacy sync records into tenant-qualified storage before switching users. Current code intentionally does not auto-import the globally shared store. Legacy local-only patient identities have no verified server account; recover them through verified ownership, not phone matching or browser JSON.
+4. **Deployment limitation:** invitation records, patient accounts, session revocations and rate-limit buckets remain local to a process/filesystem. Run one application writer with persistent protected storage. Multi-replica deployment needs shared transactional invitation/revocation/rate-limit state; it is not safe to assume local files coordinate replicas. This is not a database restructuring implementation.
+5. **Runtime verification:** provider outage fails closed; test recovery and UX on slow networks. OTP/MFA enrollment policies and actual email delivery remain provider configuration concerns. Existing broader simulated business services identified in Phase 0 are not made production-ready by these security changes.
+6. **File verification:** test ownership, actual object upload completion and clinical access with R2/Supabase staging. Metadata ownership is enforced; an object-existence check before marking uploads active remains a separate integrity concern.
+
+See the [cutover and recovery runbook](./PHASE1_DEPLOYMENT_RUNBOOK.md). Phase 2/database restructuring/UI redesign has not begun. The existing user changes in [migration 041](../../supabase/migrations/041_fix_auth_user_trigger_and_sync.sql) remain untouched by this phase; do not deploy that migration alone as a security fix.

@@ -1,4 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import {useScreenNavigation} from './hooks/useScreenNavigation';
+import {BackButton} from './components/ui/BackButton';
+import {StockControlWorkspace} from './components/StockControlWorkspace';
+import {commitIntent} from './services/durableOperations';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   ModuleTab,
   DrugItem,
@@ -20,9 +24,9 @@ import {
 import { applyPackageTierToClient } from './lib/packageTierRules';
 
 // ─── Repositories ─────────────────────────────────────────────────────────────
-import { getAllDrugs }             from './repositories/drugRepository';
-import { getAllPrescriptions }     from './repositories/prescriptionRepository';
-import { getAllCustomers }         from './repositories/customerRepository';
+import { getAllDrugs, addDrug, updateDrug }             from './repositories/drugRepository';
+import { getAllPrescriptions, createPrescription }     from './repositories/prescriptionRepository';
+import { getAllCustomers, upsertCustomer, updateCustomer }         from './repositories/customerRepository';
 import { getTransactions, insertTransaction } from './repositories/posRepository';
 import { getAllPurchaseOrders, createPurchaseOrder } from './repositories/purchaseOrderRepository';
 import { getAllInsuranceProviders }from './repositories/insuranceRepository';
@@ -101,9 +105,7 @@ const getTabLabel = (tab: ModuleTab): string => {
 };
 import { PrescriptionProcessing }from './components/PrescriptionProcessing';
 import { StockInventory }        from './components/StockInventory';
-import { ExpiryAlerts }          from './components/ExpiryAlerts';
 import { CustomerProfiles }      from './components/CustomerProfiles';
-import { AutomatedReordering }   from './components/AutomatedReordering';
 import { PointOfSale }           from './components/PointOfSale';
 import { SalesReports }          from './components/SalesReports';
 import { InsuranceSchemes }      from './components/InsuranceSchemes';
@@ -143,18 +145,13 @@ import { CustomerSupportDeskConsole } from './components/CustomerSupportDeskCons
 import { NotificationCenterConsole } from './components/NotificationCenterConsole';
 import { StockForecastingAndReservationsConsole } from './components/StockForecastingAndReservationsConsole';
 import { PatientOnlineOrdersQueue } from './components/PatientOnlineOrdersQueue';
-import { BatchManagementConsole } from './components/BatchManagementConsole';
-import { StockReconciliationConsole } from './components/StockReconciliationConsole';
 import { ReturnsManagementConsole } from './components/ReturnsManagementConsole';
-import { MedicineRecallConsole } from './components/MedicineRecallConsole';
 import { PharmacistInterventionConsole } from './components/PharmacistInterventionConsole';
-import { ProcureToPayConsole } from './components/ProcureToPayConsole';
 import { InvoiceReconciliationConsole } from './components/InvoiceReconciliationConsole';
 import { FinancialAccountingConsole } from './components/FinancialAccountingConsole';
 import { BackupDisasterRecoveryConsole } from './components/BackupDisasterRecoveryConsole';
 import { SecurityHardeningConsole } from './components/SecurityHardeningConsole';
 import { DataPrivacyConsole } from './components/DataPrivacyConsole';
-import { StorageAndTransferConsole } from './components/StorageAndTransferConsole';
 import { PrescriptionSubstitutionConsole } from './components/PrescriptionSubstitutionConsole';
 
 export default function App() {
@@ -167,7 +164,7 @@ export default function App() {
 
     // Priority 1: Direct action hashes
     if (hash.includes('invite-collaborator') || hash.includes('invitecollaborator') || path.includes('admininvitecollaborator')) return 'adminInviteCollaborator';
-    if (hash.includes('accept-invite') || hash.includes('token=')) return 'adminDelegated';
+    if (hash.includes('accept-invite') || hash.includes('token=inv-')) return 'adminDelegated';
 
     // Priority 2: Specific Admin modules
     if (path.includes('adminquantumworkbench') || path.includes('quantum')) return 'adminQuantumWorkbench';
@@ -215,11 +212,10 @@ export default function App() {
     return 'overview';
   };
 
-  const [activeTab, setActiveTab]         = useState<ModuleTab>(getInitialTab);
-  const [navigationHistory, setNavigationHistory] = useState<ModuleTab[]>([]);
+  const {screen:activeTab,navigate:setActiveTab,back:goBack} = useScreenNavigation<ModuleTab>('pharmacy',getInitialTab,'overview',tab=>`/${tab}`);
   const [showLanding, setShowLanding]     = useState<boolean>(() => {
     const p = (window.location.pathname + window.location.hash + window.location.search).toLowerCase();
-    if (p.includes('app') || p.includes('accept-invite') || p.includes('token=') || p.includes('invite') || p.includes('admin')) return false;
+    if (p.includes('app') || p.includes('accept-invite') || p.includes('auth/confirm') || p.includes('token=') || p.includes('invite') || p.includes('admin')) return false;
     return true;
   });
   const [showPromoFlyer, setShowPromoFlyer] = useState<boolean>(false);
@@ -229,33 +225,10 @@ export default function App() {
   const [isFeedbackModalOpen, setIsFeedbackModalOpen] = useState(false);
 
   const handleTabChange = (tab: ModuleTab) => {
-    if (tab !== activeTab) {
-      setNavigationHistory((prev) => [...prev, activeTab]);
-    }
     setActiveTab(tab);
     setShowPromoFlyer(false);
-    if (window.history && window.history.pushState) {
-      window.history.pushState(null, '', `/${tab}`);
-    }
   };
-
-  const handleGoBack = () => {
-    if (navigationHistory.length > 0) {
-      const prevTab = navigationHistory[navigationHistory.length - 1];
-      setNavigationHistory((prev) => prev.slice(0, prev.length - 1));
-      setActiveTab(prevTab);
-      setShowPromoFlyer(false);
-      if (window.history && window.history.pushState) {
-        window.history.pushState(null, '', `/${prevTab}`);
-      }
-    } else {
-      setActiveTab('overview');
-      setShowPromoFlyer(false);
-      if (window.history && window.history.pushState) {
-        window.history.pushState(null, '', '/overview');
-      }
-    }
-  };
+  const handleGoBack = () => {setShowPromoFlyer(false);goBack();};
 
   // ─── Active client (Admin context) ──────────────────────────────────────────
   const [activeClient, setActiveClient] = useState<ClientSubscription>(
@@ -263,12 +236,12 @@ export default function App() {
   );
 
   // ─── App Data State — seeded with mock, overwritten by real data ──────────
-  const [drugs,             setDrugs]             = useState<DrugItem[]>(INITIAL_DRUGS);
-  const [prescriptions,     setPrescriptions]     = useState<Prescription[]>(INITIAL_PRESCRIPTIONS);
-  const [customers,         setCustomers]         = useState<CustomerProfile[]>(INITIAL_CUSTOMERS);
-  const [insuranceProviders,setInsuranceProviders]= useState(INITIAL_INSURANCE_PROVIDERS);
-  const [posTransactions,   setPosTransactions]   = useState<POSTransaction[]>(INITIAL_POS_TRANSACTIONS);
-  const [purchaseOrders,    setPurchaseOrders]    = useState<PurchaseOrder[]>(INITIAL_PURCHASE_ORDERS);
+  const [drugs,             setDrugs]             = useState<DrugItem[]>([]);
+  const [prescriptions,     setPrescriptions]     = useState<Prescription[]>([]);
+  const [customers,         setCustomers]         = useState<CustomerProfile[]>([]);
+  const [insuranceProviders,setInsuranceProviders]= useState<typeof INITIAL_INSURANCE_PROVIDERS>([]);
+  const [posTransactions,   setPosTransactions]   = useState<POSTransaction[]>([]);
+  const [purchaseOrders,    setPurchaseOrders]    = useState<PurchaseOrder[]>([]);
 
   // ─── Modal States ────────────────────────────────────────────────────────────
   const [isBarcodeOpen, setIsBarcodeOpen] = useState(false);
@@ -279,10 +252,10 @@ export default function App() {
 
     const handleLocationChange = () => {
       const p = (window.location.pathname + window.location.hash + window.location.search).toLowerCase();
-      if (p.includes('invite') || p.includes('admin') || p.includes('app') || p.includes('accept-invite')) {
+      if (p.includes('invite') || p.includes('admin') || p.includes('app') || p.includes('auth/confirm') || p.includes('accept-invite')) {
         setShowLanding(false);
       }
-      setActiveTab(getInitialTab());
+
     };
     window.addEventListener('popstate', handleLocationChange);
     window.addEventListener('hashchange', handleLocationChange);
@@ -293,8 +266,11 @@ export default function App() {
   }, []);
 
   // ─── Load real data from Supabase once the user is authenticated ─────────
+  const [dataError,setDataError]=useState<string|null>(null);
+  const dataGeneration=useRef(0);
   const loadData = useCallback(async (tenantId: string) => {
-    setDataLoading(true);
+    const generation=++dataGeneration.current;
+    setDataLoading(true);setDataError(null);
     try {
       const [
         dbDrugs,
@@ -312,6 +288,9 @@ export default function App() {
         getAllInsuranceProviders(tenantId),
       ]);
 
+      if(generation!==dataGeneration.current)return;
+      const failures=[dbDrugs,dbPrescriptions,dbCustomers,dbTransactions,dbPurchaseOrders,dbInsurance].filter(r=>r.status==='rejected');
+      if(failures.length) setDataError('Some records could not be loaded. Reconnect and reload before performing operations.');
       if (dbDrugs.status           === 'fulfilled') setDrugs(dbDrugs.value);
       if (dbPrescriptions.status   === 'fulfilled') setPrescriptions(dbPrescriptions.value);
       if (dbCustomers.status       === 'fulfilled') setCustomers(dbCustomers.value);
@@ -319,13 +298,15 @@ export default function App() {
       if (dbPurchaseOrders.status  === 'fulfilled') setPurchaseOrders(dbPurchaseOrders.value);
       if (dbInsurance.status       === 'fulfilled') setInsuranceProviders(dbInsurance.value);
     } catch (err) {
-      console.warn('[App] Data load error — running on mock data:', err);
+      setDataError('Database records could not be loaded.');
     } finally {
       setDataLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    setDrugs([]);setPrescriptions([]);setCustomers([]);setPosTransactions([]);setPurchaseOrders([]);setInsuranceProviders([]);
+    ++dataGeneration.current;
     if (auth.user?.tenantId) {
       void loadData(auth.user.tenantId);
     }
@@ -345,92 +326,22 @@ export default function App() {
     setShowPromoFlyer(false);
   };
 
-  const handleAddDrug = (newDrug: DrugItem) => {
-    setDrugs(prev => [newDrug, ...prev]);
+  const requireAccount=()=>{if(!auth.user?.tenantId)throw new Error('Verified pharmacy required');return auth.user;};
+  const handleAddDrug=async(draft:DrugItem)=>{const u=requireAccount();const saved=await addDrug(draft,u.tenantId);setDrugs(prev=>[saved,...prev]);};
+  const handleUpdateDrug=async(draft:DrugItem,reason?:string,expectedStock?:number)=>{requireAccount();const prior=drugs.find(d=>d.id===draft.id);const saved=await updateDrug(draft.id,draft,expectedStock??prior?.stockQty,undefined,reason);setDrugs(prev=>prev.map(d=>d.id===saved.id?saved:d));};
+  const handleDispenseRx=async(id:string,reviewed?:Prescription)=>{
+    const u=requireAccount();const rx=reviewed||prescriptions.find(r=>r.id===id);if(!rx)throw new Error('Prescription unavailable');
+    await commitIntent('dispense',{prescriptionId:id,expectedRevision:(rx as any).revision,items:rx.medications.filter(m=>m.quantity>m.dispensedQty).map(m=>({drugId:m.drugId,quantity:m.quantity-m.dispensedQty}))},u.tenantId);
+    await loadData(u.tenantId);
   };
-
-  const handleUpdateDrug = (updated: DrugItem) => {
-    setDrugs(prev => prev.map(d => d.id === updated.id ? updated : d));
-  };
-
-  const handleDispenseRx = (rxId: string) => {
-    setPrescriptions(prev =>
-      prev.map(rx => rx.id === rxId ? { ...rx, status: 'Dispensed' as const } : rx)
-    );
-  };
-
-  const handleAddPrescription = (newRx: Prescription) => {
-    setPrescriptions(prev => [newRx, ...prev]);
-  };
-
-  const handleAddCustomer = (newCust: CustomerProfile) => {
-    setCustomers(prev => [newCust, ...prev]);
-  };
-
-  const handleCreatePO = async (newPO: PurchaseOrder) => {
-    setPurchaseOrders(prev => [newPO, ...prev]);
-    if (auth.user?.tenantId && auth.user?.id) {
-      try {
-        await createPurchaseOrder(newPO, auth.user.tenantId, auth.user.id);
-        await logAuditEvent({
-          tenantId:    auth.user.tenantId,
-          performedBy: auth.user.id,
-          action:      'create',
-          entityType:  'purchase_order',
-          entityId:    newPO.id,
-          newValue:    { poNumber: newPO.poNumber, supplier: newPO.supplierName, total: newPO.totalAmount },
-        });
-      } catch (err) {
-        console.warn('[App.handleCreatePO] Persist failed — state already updated locally:', err);
-      }
-    }
-  };
-
-  const handleCompleteSale = async (transaction: POSTransaction) => {
-    // Optimistic update — update UI immediately
-    setPosTransactions(prev => [transaction, ...prev]);
-    setDrugs(prev =>
-      prev.map(d => {
-        const sold = transaction.items.find(item => item.drugId === d.id);
-        return sold ? { ...d, stockQty: Math.max(0, d.stockQty - sold.quantity) } : d;
-      })
-    );
-
-    // Persist to Supabase in background
-    if (auth.user?.tenantId) {
-      try {
-        await insertTransaction(transaction, auth.user.tenantId);
-        await logAuditEvent({
-          tenantId:    auth.user.tenantId,
-          performedBy: auth.user.id,
-          action:      'create',
-          entityType:  'pos_transaction',
-          entityId:    transaction.id,
-          newValue:    { receiptNo: transaction.receiptNo, total: transaction.totalPaid, method: transaction.paymentMethod },
-        });
-      } catch (err) {
-        console.warn('[App.handleCompleteSale] Persist failed — transaction kept in local state:', err);
-      }
-    }
-  };
-
-  const handleApplyClearanceDiscount = (drugId: string) => {
-    setDrugs(prev =>
-      prev.map(d => d.id === drugId
-        ? { ...d, sellingPrice: Math.round(d.sellingPrice * 0.7) }
-        : d
-      )
-    );
-  };
-
-  const handleQuarantineStock = (drugId: string) => {
-    setDrugs(prev =>
-      prev.map(d => d.id === drugId
-        ? { ...d, shelfLocation: 'Quarantine Rack Q-01', stockQty: 0 }
-        : d
-      )
-    );
-  };
+  const handleAddPrescription=async(draft:Prescription)=>{const u=requireAccount();const saved=await createPrescription(draft,u.tenantId,u.id);setPrescriptions(prev=>[saved,...prev]);};
+  const handleAddCustomer=async(draft:CustomerProfile)=>{const u=requireAccount();const saved=await upsertCustomer(draft,u.tenantId);setCustomers(prev=>[saved,...prev.filter(c=>c.id!==saved.id)]);};
+  const handleUpdateCustomer=async(draft:CustomerProfile)=>{requireAccount();const saved=await updateCustomer(draft);setCustomers(prev=>prev.map(c=>c.id===saved.id?saved:c));return saved;};
+  const handleCreatePO=async(draft:PurchaseOrder)=>{const u=requireAccount();const saved=await createPurchaseOrder(draft,u.tenantId,u.id);setPurchaseOrders(prev=>[saved,...prev]);};
+  // Sale has already committed through the POS service. Refresh canonical state, never insert twice.
+  const handleCompleteSale=async(_transaction:POSTransaction)=>{const u=requireAccount();await loadData(u.tenantId);};
+  const handleApplyClearanceDiscount=async(id:string)=>{const drug=drugs.find(d=>d.id===id);if(drug)await handleUpdateDrug({...drug,sellingPrice:Math.round(drug.sellingPrice*0.7)});};
+  const handleQuarantineStock=async(id:string)=>{const drug=drugs.find(d=>d.id===id);if(drug)await handleUpdateDrug({...drug,shelfLocation:'Quarantine Rack Q-01'});};
 
   // ─── Unauthenticated Landing & Auth Gate ─────────────────────────────────
   if (auth.loading) {
@@ -446,6 +357,37 @@ export default function App() {
     );
   }
 
+  const confirmationSearch = new URLSearchParams(window.location.search);
+  const confirmationHash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  const confirmationErrorCode = confirmationSearch.get('error_code') || confirmationHash.get('error_code');
+  const confirmationErrorDescription = confirmationSearch.get('error_description') || confirmationHash.get('error_description');
+  const isAuthConfirmationRoute =
+    window.location.pathname.toLowerCase().includes('/auth/confirm') ||
+    Boolean(confirmationErrorCode || confirmationSearch.get('error') || confirmationHash.get('error'));
+  const confirmationErrorMessage = confirmationErrorCode === 'otp_expired'
+    ? 'This email confirmation link is invalid or has expired. Return to sign in, choose Verify email / resend confirmation, and use only the newest email.'
+    : confirmationErrorDescription?.replace(/\+/g, ' ') || auth.error;
+  const confirmationSucceeded = Boolean(auth.session?.user.email_confirmed_at && !confirmationErrorCode && !confirmationSearch.get('error') && !confirmationHash.get('error'));
+
+  if (isAuthConfirmationRoute && !auth.user) {
+    return (
+      <main className="min-h-screen bg-[#070F1C] flex items-center justify-center p-4">
+        <section className={`w-full max-w-lg rounded-3xl border bg-[#132032] p-7 text-center shadow-2xl ${confirmationSucceeded?'border-emerald-500/40':'border-rose-500/30'}`} aria-labelledby="confirmation-title">
+          <div className={`mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl text-2xl ${confirmationSucceeded?'bg-emerald-500/15 text-emerald-300':'bg-rose-500/15 text-rose-300'}`} aria-hidden="true">{confirmationSucceeded?'✓':'!'}</div>
+          <h1 id="confirmation-title" className="text-2xl font-black text-white">{confirmationSucceeded?'Email address verified':'Email confirmation was not completed'}</h1>
+          <p className="mt-3 text-sm leading-relaxed text-slate-300">
+            {confirmationSucceeded
+              ? 'Your email is confirmed. Your pharmacy registration is now pending platform administrator review. After approval, return to sign in with the same email and password.'
+              : confirmationErrorMessage || 'No verified session was restored from this link. Your email may already be confirmed. Sign in with your email and password to continue; request another confirmation only if sign-in says your email is unverified.'}
+          </p>
+          <button type="button" onClick={() => { void auth.signOut().finally(()=>{window.history.replaceState({}, '', '/');window.location.reload();}); }} className="mt-6 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white hover:bg-emerald-500 focus:outline-none focus:ring-4 focus:ring-emerald-400/40">
+            Return to ZenithRx sign in
+          </button>
+        </section>
+      </main>
+    );
+  }
+
   // ─── Dedicated Delegated Collaborator Invitation Acceptance Page ─────────
   const isAcceptingInviteRoute =
     window.location.pathname.toLowerCase().includes('accept-invite') ||
@@ -455,29 +397,17 @@ export default function App() {
 
   if (isAcceptingInviteRoute) {
     return (
-      <AcceptCollaboratorInvitePage
+      <><div className="p-3"><BackButton onBack={handleGoBack}/></div><AcceptCollaboratorInvitePage
         onNavigateHome={() => {
-          if (window.history && window.history.pushState) {
-            window.history.pushState(null, '', '/');
-          }
-          window.location.hash = '';
-          setActiveTab('overview');
+          setActiveTab('overview',true);
         }}
         onNavigateLogin={() => {
-          if (window.history && window.history.pushState) {
-            window.history.pushState(null, '', '/admin');
-          }
-          window.location.hash = '#admin';
           setActiveTab('adminControlPlane');
         }}
         onSuccessLaunch={() => {
-          if (window.history && window.history.pushState) {
-            window.history.pushState(null, '', '/adminControlPlane');
-          }
-          window.location.hash = '#adminControlPlane';
           setActiveTab('adminControlPlane');
         }}
-      />
+      /></>
     );
   }
 
@@ -487,9 +417,9 @@ export default function App() {
     window.location.pathname.toLowerCase().includes('admin') ||
     window.location.hash.toLowerCase().includes('admin');
 
-  if (isVisitingAdminRoute && (!auth.user || !auth.user.isSuperAdmin)) {
+  if (isVisitingAdminRoute && (!auth.user || (!auth.user.isSuperAdmin && !auth.user.isPlatformAdmin))) {
     return (
-      <AdminLoginPage
+      <><div className="p-3"><BackButton onBack={handleGoBack}/></div><AdminLoginPage
         auth={auth}
         onSuccess={() => {
           handleTabChange('adminControlPlane');
@@ -497,29 +427,30 @@ export default function App() {
         onBackToStaff={() => {
           handleTabChange('overview');
         }}
-      />
+      /></>
     );
   }
 
   if (!auth.user) {
     return (
-      <LandingPage
+      <><div className="p-3"><BackButton onBack={handleGoBack}/></div><LandingPage
         auth={auth}
         onOpenAdmin={() => handleTabChange('adminControlPlane')}
-      />
+      /></>
     );
   }
 
   // ─── Pending Pharmacy Regulatory Approval Gate ─────────────────────────
   if (
     auth.user &&
-    !auth.user.isSuperAdmin &&
+    !auth.user.isSuperAdmin && !auth.user.isPlatformAdmin &&
     auth.user.pharmacyApprovalStatus &&
     auth.user.pharmacyApprovalStatus !== 'Approved'
   ) {
     return (
       <div className="min-h-screen bg-[#070F1C] flex items-center justify-center p-4">
         <div className="w-full max-w-lg bg-[#132032] border border-amber-500/40 rounded-3xl p-6 sm:p-9 shadow-2xl text-left space-y-6">
+          <BackButton onBack={handleGoBack}/>
           <div className="flex items-center gap-3 pb-4 border-b border-slate-800">
             <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
               <span className="text-xl font-black">⏳</span>
@@ -586,17 +517,19 @@ export default function App() {
   }
 
   // ─── Subscription Gate ───────────────────────────────────────────────────
-  if (auth.user.subscriptionStatus !== 'active' && !auth.user.isSuperAdmin) {
-    return <SubscriptionPage auth={auth} />;
+  if (auth.user.subscriptionStatus !== 'active' && !auth.user.isSuperAdmin && !auth.user.isPlatformAdmin) {
+    return <><div className="p-3"><BackButton onBack={handleGoBack}/></div><SubscriptionPage auth={auth}/></>;
   }
 
   // ─── Authenticated app shell ─────────────────────────────────────────────
   return (
-    <div className="min-h-screen bg-[#F4F7FB] dark:bg-[#0B131F] text-slate-900 dark:text-slate-100 font-sans flex flex-col transition-colors duration-200">
+    <div className="zr-page min-h-screen bg-[#F4F7FB] dark:bg-[#0B131F] text-slate-900 dark:text-slate-100 font-sans flex flex-col transition-colors duration-200">
 
+      <a className="zr-skip" href="#main-content">Skip to main content</a>
       {/* Loading overlay during data fetch */}
+      {dataError && <div role="alert" className="p-4 bg-red-50 text-red-800">{dataError}<button onClick={()=>auth.user?.tenantId && void loadData(auth.user.tenantId)}>Retry loading</button></div>}
       {dataLoading && (
-        <div className="fixed top-0 left-0 right-0 z-50 h-0.5 bg-sky-900/50">
+        <div role="status" aria-label="Loading pharmacy records" className="fixed top-0 left-0 right-0 z-50 h-0.5 bg-sky-900/50">
           <div className="h-full bg-sky-500 animate-pulse" style={{ width: '60%' }} />
         </div>
       )}
@@ -640,42 +573,30 @@ export default function App() {
         )}
 
         {/* Main View Area (Guaranteed at least 0.8cm lateral and vertical margin across all viewports) */}
-        <main
-          className="flex-1 max-w-7xl w-full mx-auto min-w-0"
+        <main id="main-content" tabIndex={-1}
+          className="zr-workspace flex-1 max-w-7xl w-full mx-auto min-w-0"
           style={{
-            paddingLeft: 'clamp(0.8cm, 2.5vw, 1.2cm)',
-            paddingRight: 'clamp(0.8cm, 2.5vw, 1.2cm)',
-            paddingTop: 'clamp(0.8cm, 2.5vh, 1.2cm)',
-            paddingBottom: 'clamp(0.8cm, 2.5vh, 1.2cm)',
+            paddingLeft: 'var(--zr-space)',
+            paddingRight: 'var(--zr-space)',
+            paddingTop: 'var(--zr-space)',
+            paddingBottom: 'var(--zr-space)',
           }}
         >
         {showPromoFlyer ? (
-          <PromoBannerView
+          <><div className="mb-4"><BackButton onBack={()=>setShowPromoFlyer(false)}/></div><PromoBannerView
             onSelectFeature={handleSelectFeatureFromPoster}
             openBarcodeScanner={() => setIsBarcodeOpen(true)}
             activeClient={activeClient}
             setActiveClient={setActiveClient}
             onOpenFeedbackModal={() => setIsFeedbackModalOpen(true)}
-          />
+          /></>
         ) : (
           <div>
             {/* Back Button Navigation Bar on every subpage/module */}
-            {activeTab !== 'overview' && (
+            {(
               <div className="mb-5 flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#0D1A2A] border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 px-4 shadow-xs">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <button
-                    onClick={handleGoBack}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-700 dark:hover:text-emerald-400 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-bold transition-all cursor-pointer shadow-xs group shrink-0"
-                    title="Return to previous page"
-                  >
-                    <ArrowLeft className="w-3.5 h-3.5 group-hover:-translate-x-0.5 transition-transform text-emerald-600 dark:text-emerald-400" />
-                    <span>Back to Previous Page</span>
-                    {navigationHistory.length > 0 && (
-                      <span className="hidden md:inline text-[11px] text-slate-400 dark:text-slate-500 font-normal">
-                        ({getTabLabel(navigationHistory[navigationHistory.length - 1])})
-                      </span>
-                    )}
-                  </button>
+                  <BackButton onBack={handleGoBack}/>
 
                   <div className="h-4 w-px bg-slate-200 dark:bg-slate-700 mx-1 hidden sm:block" />
 
@@ -731,6 +652,7 @@ export default function App() {
                   tenantId={auth.user?.tenantId || activeClient.id}
                   onDispensePrescription={handleDispenseRx}
                   onAddPrescription={handleAddPrescription}
+                  onRecordsChanged={()=>loadData(requireAccount().tenantId)}
                 />
               </RoleAccessGuard>
             )}
@@ -741,6 +663,7 @@ export default function App() {
                   drugs={drugs}
                   onAddDrug={handleAddDrug}
                   onUpdateDrug={handleUpdateDrug}
+                  onManageBatches={()=>handleTabChange('batchManagement')}
                   openBarcodeScanner={() => setIsBarcodeOpen(true)}
                 />
               </RoleAccessGuard>
@@ -748,13 +671,13 @@ export default function App() {
 
             {activeTab === 'batchManagement' && (
               <RoleAccessGuard user={auth.user} tab="batchManagement" onNavigateTab={handleTabChange}>
-                <BatchManagementConsole />
+                <StockControlWorkspace onChanged={loadData} />
               </RoleAccessGuard>
             )}
 
             {activeTab === 'stockReconciliation' && (
               <RoleAccessGuard user={auth.user} tab="stockReconciliation" onNavigateTab={handleTabChange}>
-                <StockReconciliationConsole drugs={drugs} />
+                <StockControlWorkspace onChanged={loadData} />
               </RoleAccessGuard>
             )}
 
@@ -766,26 +689,20 @@ export default function App() {
 
             {activeTab === 'medicineRecall' && (
               <RoleAccessGuard user={auth.user} tab="medicineRecall" onNavigateTab={handleTabChange}>
-                <MedicineRecallConsole />
+                <StockControlWorkspace onChanged={loadData} />
               </RoleAccessGuard>
             )}
 
             {activeTab === 'expiry' && (
               <RoleAccessGuard user={auth.user} tab="expiry" onNavigateTab={handleTabChange}>
-                <ExpiryAlerts
-                  drugs={drugs}
-                  onApplyClearanceDiscount={handleApplyClearanceDiscount}
-                  onQuarantineStock={handleQuarantineStock}
-                  pharmacyName={activeClient.clientName}
-                  ndaLicenseNo={activeClient.ndaLicenseNo}
-                  supervisingPharmacist={activeClient.supervisingPharmacist}
-                />
+                <StockControlWorkspace onChanged={loadData} />
               </RoleAccessGuard>
             )}
 
             {activeTab === 'customers' && (
               <RoleAccessGuard user={auth.user} tab="customers" onNavigateTab={handleTabChange}>
                 <CustomerProfiles
+                  onUpdateCustomer={handleUpdateCustomer}
                   customers={customers}
                   onAddCustomer={handleAddCustomer}
                   pharmacyName={activeClient.clientName}
@@ -796,11 +713,7 @@ export default function App() {
 
             {activeTab === 'reordering' && (
               <RoleAccessGuard user={auth.user} tab="reordering" onNavigateTab={handleTabChange}>
-                <AutomatedReordering
-                  drugs={drugs}
-                  purchaseOrders={purchaseOrders}
-                  onCreatePO={handleCreatePO}
-                />
+                <StockControlWorkspace onChanged={loadData} />
               </RoleAccessGuard>
             )}
 
@@ -985,20 +898,13 @@ export default function App() {
 
             {activeTab === 'procureToPay' && (
               <RoleAccessGuard user={auth.user} tab="procureToPay" onNavigateTab={handleTabChange}>
-                <ProcureToPayConsole
-                  tenantId={auth.user?.tenantId || activeClient.id}
-                  pharmacyName={activeClient.clientName}
-                  currentUser={{
-                    name: auth.user?.fullName,
-                    role: auth.user?.rankRole,
-                  }}
-                />
+                <StockControlWorkspace onChanged={loadData} />
               </RoleAccessGuard>
             )}
 
             {activeTab === 'storageAndTransfers' && (
               <RoleAccessGuard user={auth.user} tab="storageAndTransfers" onNavigateTab={handleTabChange}>
-                <StorageAndTransferConsole />
+                <StockControlWorkspace onChanged={loadData} />
               </RoleAccessGuard>
             )}
 

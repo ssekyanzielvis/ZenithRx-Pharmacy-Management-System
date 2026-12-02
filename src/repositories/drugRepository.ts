@@ -1,14 +1,14 @@
+import { requireTenant, commitOperation, commitIntent } from '../services/durableOperations';
 /**
  * drugRepository.ts — ZenithRx Drug/Inventory Data Repository
  * All drug CRUD operations, stock adjustments, and expiry queries.
  * Clean Architecture: Infrastructure Layer
- * Falls back to mock data when Supabase is not configured.
+ * Database failures propagate; inventory mutations use the atomic ledger operation.
  */
 
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { DrugItem } from '../types';
 import { DbDrug } from '../lib/database.types';
-import { INITIAL_DRUGS } from '../data/mockData';
 
 // ─── Mappers ─────────────────────────────────────────────────────────────────
 
@@ -56,13 +56,12 @@ function domainToInsert(drug: Omit<DrugItem, 'id'>, tenantId: string) {
 
 /** Fetch all drugs for a given tenant */
 export async function getAllDrugs(tenantId: string): Promise<DrugItem[]> {
-  if (!isSupabaseConfigured || !supabase) {
-    return INITIAL_DRUGS;
-  }
+  if (!isSupabaseConfigured || !supabase) throw new Error('Database unavailable; operation was not committed.');
   const { data, error } = await supabase
     .from('drugs')
     .select('*')
     .eq('tenant_id', tenantId)
+    .eq('archived', false)
     .order('brand_name', { ascending: true });
 
   if (error) throw new Error(`[drugRepository.getAllDrugs] ${error.message}`);
@@ -71,7 +70,7 @@ export async function getAllDrugs(tenantId: string): Promise<DrugItem[]> {
 
 /** Fetch drugs expiring within a given number of days */
 export async function getExpiringDrugs(tenantId: string, withinDays = 90): Promise<DrugItem[]> {
-  if (!isSupabaseConfigured || !supabase) return INITIAL_DRUGS;
+  if (!isSupabaseConfigured || !supabase) throw new Error('Database unavailable; operation was not committed.');
   const cutoff = new Date();
   cutoff.setDate(cutoff.getDate() + withinDays);
   const { data, error } = await supabase
@@ -87,27 +86,20 @@ export async function getExpiringDrugs(tenantId: string, withinDays = 90): Promi
 
 /** Fetch drugs at or below reorder level */
 export async function getLowStockDrugs(tenantId: string): Promise<DrugItem[]> {
-  if (!isSupabaseConfigured || !supabase) return INITIAL_DRUGS.filter(d => d.stockQty <= d.reorderLevel);
+  if (!isSupabaseConfigured || !supabase) throw new Error('Database unavailable; operation was not committed.');
   const { data, error } = await supabase
     .from('drugs')
     .select('*')
     .eq('tenant_id', tenantId)
-    .filter('stock_qty', 'lte', 'reorder_level');
+    ;
 
   if (error) throw new Error(`[drugRepository.getLowStockDrugs] ${error.message}`);
-  return ((data as DbDrug[]) ?? []).map(dbToDomain);
+  return ((data as DbDrug[]) ?? []).map(dbToDomain).filter(d=>d.stockQty<=d.reorderLevel);
 }
 
 /** Search drugs by name or barcode */
 export async function searchDrugs(tenantId: string, query: string): Promise<DrugItem[]> {
-  if (!isSupabaseConfigured || !supabase) {
-    const q = query.toLowerCase();
-    return INITIAL_DRUGS.filter(d =>
-      d.brandName.toLowerCase().includes(q) ||
-      d.genericName.toLowerCase().includes(q) ||
-      d.barcode.includes(q)
-    );
-  }
+  if (!isSupabaseConfigured || !supabase) throw new Error('Database unavailable; operation was not committed.');
   const { data, error } = await supabase
     .from('drugs')
     .select('*')
@@ -119,67 +111,14 @@ export async function searchDrugs(tenantId: string, query: string): Promise<Drug
 }
 
 /** Add a new drug */
-export async function addDrug(drug: Omit<DrugItem, 'id'>, tenantId: string): Promise<DrugItem> {
-  if (!isSupabaseConfigured || !supabase) throw new Error('Supabase not configured');
-  const { data, error } = await (supabase
-    .from('drugs') as any)
-    .insert(domainToInsert(drug, tenantId))
-    .select()
-    .single();
-
-  if (error) throw new Error(`[drugRepository.addDrug] ${error.message}`);
-  return dbToDomain(data as DbDrug);
+export async function addDrug(drug:Omit<DrugItem,'id'>,tenantId:string,operationId?:string):Promise<DrugItem> {
+ const {id:_draftId,...fields}=drug as DrugItem;
+ const payload={...fields,reason:'Opening stock'};
+ const result=operationId?await commitOperation('inventory',payload,operationId,tenantId):await commitIntent('inventory',payload,tenantId);return dbToDomain(result.drug);
 }
-
-/** Update a drug record */
-export async function updateDrug(id: string, updates: Partial<DrugItem>): Promise<DrugItem> {
-  if (!isSupabaseConfigured || !supabase) throw new Error('Supabase not configured');
-  const dbUpdates: Record<string, any> = {};
-  if (updates.brandName        !== undefined) dbUpdates.brand_name        = updates.brandName;
-  if (updates.genericName      !== undefined) dbUpdates.generic_name      = updates.genericName;
-  if (updates.sellingPrice     !== undefined) dbUpdates.selling_price     = updates.sellingPrice;
-  if (updates.costPrice        !== undefined) dbUpdates.cost_price        = updates.costPrice;
-  if (updates.stockQty         !== undefined) dbUpdates.stock_qty         = updates.stockQty;
-  if (updates.reorderLevel     !== undefined) dbUpdates.reorder_level     = updates.reorderLevel;
-  if (updates.expiryDate       !== undefined) dbUpdates.expiry_date       = updates.expiryDate;
-  if (updates.shelfLocation    !== undefined) dbUpdates.shelf_location    = updates.shelfLocation;
-
-  const { data, error } = await (supabase
-    .from('drugs') as any)
-    .update(dbUpdates)
-    .eq('id', id)
-    .select()
-    .single();
-
-  if (error) throw new Error(`[drugRepository.updateDrug] ${error.message}`);
-  return dbToDomain(data as DbDrug);
+export async function updateDrug(id:string,updates:Partial<DrugItem>,expectedStock?:number,operationId?:string,reason='Reviewed inventory edit'):Promise<DrugItem> {
+ const payload={...updates,id,expectedStock,reason};
+ const result=operationId?await commitOperation('inventory',payload,operationId):await commitIntent('inventory',payload);return dbToDomain(result.drug);
 }
-
-/** Decrement stock after a sale — atomic via RPC */
-export async function decrementStock(
-  drugId: string,
-  quantity: number,
-  tenantId: string,
-  referenceId: string,
-  performedBy: string
-): Promise<void> {
-  if (!isSupabaseConfigured || !supabase) {
-    return;
-  }
-  const { error } = await (supabase.rpc as any)('decrement_drug_stock', {
-    p_drug_id:      drugId,
-    p_quantity:     quantity,
-    p_tenant_id:    tenantId,
-    p_reference_id: referenceId,
-    p_performed_by: performedBy,
-  });
-
-  if (error) throw new Error(`[drugRepository.decrementStock] ${error.message}`);
-}
-
-/** Delete a drug */
-export async function deleteDrug(id: string): Promise<void> {
-  if (!isSupabaseConfigured || !supabase) throw new Error('Supabase not configured');
-  const { error } = await supabase.from('drugs').delete().eq('id', id);
-  if (error) throw new Error(`[drugRepository.deleteDrug] ${error.message}`);
-}
+export async function decrementStock(_drugId:string,_quantity:number,_tenantId:string,_referenceId:string,_performedBy:string):Promise<void> {throw new Error('Stock deduction must be part of the atomic sale or dispensing operation.');}
+export async function deleteDrug(id:string):Promise<void> {await commitIntent('inventory',{id,archived:true,reason:'Reviewed medicine archival'});}

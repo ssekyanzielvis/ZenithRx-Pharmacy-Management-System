@@ -280,6 +280,11 @@ export interface PrescriptionItem {
 }
 
 export interface Prescription {
+  revision?: number;
+  customerId?: string;
+  reviewedProfileRevision?: number;
+  clinicalEvents?: Array<{id:string;operation_id:string;actor_id:string;kind:string;source:string;created_at:string;details:Record<string,unknown>}>;
+  clinicalInterventions?: Array<{id:string;concern:string;blocking:boolean;actor_id:string;resolved_at:string|null;resolution:string|null;evidence_reference:string|null}>;
   id: string;
   rxNumber: string;
   issueDate?: string;
@@ -342,6 +347,7 @@ export interface Prescription {
 }
 
 export interface CustomerProfile {
+  revision?: number;
   id: string;
   name: string;
   phone: string;
@@ -662,6 +668,4 @@ export interface PlatformRevenueSummary {
 }
 
 export * from './types/v2Types';
-
-
 

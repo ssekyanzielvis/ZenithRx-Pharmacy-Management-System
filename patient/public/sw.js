@@ -1,9 +1,9 @@
 // ============================================================
-// ZenithRx Patient Care Portal — Service Worker v2.3
+// ZenithRx Patient Care Portal — Service Worker v2.4-security
 // Cache-first for static assets, network-first for navigation
 // ============================================================
-const CACHE_NAME = 'zenithrx-patient-pwa-v2.3';
-const STATIC_CACHE = 'zenithrx-static-v2.3';
+const CACHE_NAME = 'zenithrx-patient-pwa-v2.4-security';
+const STATIC_CACHE = 'zenithrx-static-v2.4-security';
 
 // Pre-cache minimal critical assets only (icon is large — let it be fetched on demand)
 const PRECACHE_ASSETS = [
@@ -37,6 +37,11 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
+  // Identity and private data must never be replayed from an offline cache.
+  if (url.pathname.startsWith('/api/') || request.headers.has('Authorization') || url.origin !== self.location.origin) {
+    event.respondWith(fetch(request, { cache: 'no-store' }).catch(() => new Response(JSON.stringify({error:'Connection required'}), {status:503, headers:{'Content-Type':'application/json'}})));
+    return;
+  }
 
   // 1. Navigation (HTML pages): Network-first so updates always propagate
   if (request.mode === 'navigate') {

@@ -6,7 +6,7 @@
  * and clinical amendment tracking per Uganda NDA / PSU standards.
  */
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Prescription,
   DrugItem,
@@ -16,7 +16,7 @@ import {
 } from '../types';
 import { usePrescriptionProcessing } from '../hooks/usePrescriptionProcessing';
 import { prescriptionLifecycleService } from '../services/prescriptionLifecycleService';
-import { PatientClinicalProfileInspector } from './PatientClinicalProfileInspector';
+import { ClinicalPrescriptionReview } from './ClinicalPrescriptionReview';
 import { GenericSubstitutionFinderModal } from './GenericSubstitutionFinderModal';
 import { FefoBatchSelector } from './FefoBatchSelector';
 import { fefoDispensingService } from '../services/fefoDispensingService';
@@ -57,8 +57,9 @@ interface PrescriptionProcessingProps {
   prescriptions: Prescription[];
   drugs: DrugItem[];
   tenantId?: string;
-  onDispensePrescription: (rxId: string) => void;
-  onAddPrescription: (newRx: Prescription) => void;
+  onDispensePrescription: (rxId: string, reviewed?:Prescription) => Promise<void>;
+  onAddPrescription: (newRx: Prescription) => Promise<void>;
+  onRecordsChanged?:()=>Promise<void>;
 }
 
 export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
@@ -67,14 +68,17 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
   tenantId,
   onDispensePrescription,
   onAddPrescription,
+  onRecordsChanged,
 }) => {
   // Local reactive copy of prescriptions from service
   const [localRxList, setLocalRxList] = useState<Prescription[]>(() =>
-    prescriptionLifecycleService.getAll()
+    initialPrescriptions
   );
 
+  useEffect(()=>{prescriptionLifecycleService.hydrate(initialPrescriptions);setLocalRxList(initialPrescriptions);},[initialPrescriptions]);
   const syncLocalList = () => {
     setLocalRxList(prescriptionLifecycleService.getAll());
+    void onRecordsChanged?.().catch(e=>setToastMessage(`Operation committed; refresh failed: ${e.message}`));
   };
 
   const {
@@ -119,10 +123,10 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
     drugs,
     tenantId,
     onDispensePrescription,
-    onAddPrescription: (newRx) => {
-      prescriptionLifecycleService.addPrescription(newRx);
+    onAddPrescription: async (newRx) => {
+      await prescriptionLifecycleService.addPrescription(newRx);
       syncLocalList();
-      onAddPrescription(newRx);
+
     },
   });
 
@@ -136,21 +140,21 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
   const [isPartialModalOpen, setIsPartialModalOpen] = useState(false);
   const [partialSelectedMed, setPartialSelectedMed] = useState<PrescriptionItem | null>(null);
   const [partialQtyToDispense, setPartialQtyToDispense] = useState<number>(10);
-  const [partialBatchNo, setPartialBatchNo] = useState<string>('BAT-2026-081');
-  const [partialBatchExpiry, setPartialBatchExpiry] = useState<string>('2027-12-31');
-  const [partialReason, setPartialReason] = useState<string>('Temporary local pharmacy stock deficit. Remaining quantity reserved upon restock.');
+  const [partialBatchNo, setPartialBatchNo] = useState<string>('');
+  const [partialBatchExpiry, setPartialBatchExpiry] = useState<string>('');
+  const [partialReason, setPartialReason] = useState<string>('Temporary stock deficit; remaining quantity is not reserved.');
   const [partialNextDate, setPartialNextDate] = useState<string>(
     new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
   );
-  const [partialPharmacistName, setPartialPharmacistName] = useState('Pharm. Brenda Namubiru');
-  const [partialPharmacistPsu, setPartialPharmacistPsu] = useState('PSU/REG/2019/084');
+  const [partialPharmacistName, setPartialPharmacistName] = useState('');
+  const [partialPharmacistPsu, setPartialPharmacistPsu] = useState('');
   const [partialNotes, setPartialNotes] = useState('');
 
   // Generic Substitution Suggestion Finder State
   const [isSubFinderOpen, setIsSubFinderOpen] = useState(false);
   const [subFinderMed, setSubFinderMed] = useState<PrescriptionItem | null>(null);
 
-  const handleApplySubstitution = (
+  const handleApplySubstitution = async (
     originalItem: PrescriptionItem,
     substituteDrug: DrugItem,
     details: {
@@ -160,67 +164,11 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
       prescriberNotes: string;
       clinicalJustification: string;
     }
-  ) => {
+  ) => {try {
     if (!selectedRx) return;
 
-    // 1. Create clinical substitution record
-    PrescriptionSubstitutionService.createSubstitution({
-      prescriptionId: selectedRx.id,
-      patientId: 'UG-PAT-1029',
-      patientName: selectedRx.patientName,
-      prescribedName: originalItem.brandName || originalItem.drugName,
-      prescribedMolecule: originalItem.drugName,
-      prescribedStrength: originalItem.strength || 'Standard',
-      prescribedDosageForm: originalItem.dosageForm || 'Tablets',
-      prescribedQuantity: originalItem.quantity,
-      prescribedUnitPrice: originalItem.unitPrice || 0,
-      substituteName: substituteDrug.brandName,
-      substituteMolecule: substituteDrug.genericName,
-      substituteStrength: (substituteDrug as any).strength || originalItem.strength || 'Standard',
-      substituteDosageForm: substituteDrug.unit || originalItem.dosageForm || 'Tablets',
-      substituteQuantity: originalItem.quantity,
-      substituteUnitPrice: substituteDrug.sellingPrice,
-      batchNumber: substituteDrug.batchNumber,
-      expiryDate: substituteDrug.expiryDate,
-      substitutionType: substituteDrug.genericName.toLowerCase().includes('generic') ? 'bioequivalent_generic' : 'branded_generic',
-      reason: details.reason as any,
-      clinicalRationale: details.clinicalJustification,
-      pharmacistName: 'Pharm. Brenda Namubiru',
-      pharmacistLicense: 'PSU/REG/2019/084',
-      patientAcknowledged: true,
-      patientAckMethod: 'verbal_pos_confirmation',
-      patientCounselingNotes: details.clinicalJustification,
-      prescriberConsulted: details.prescriberContacted,
-      prescriberName: selectedRx.prescriberName || selectedRx.doctorName,
-      prescriberDecision: details.prescriberContacted ? 'approved_substitution' : 'approved_substitution',
-      prescriberNotes: details.prescriberNotes,
-    });
-
-    // 2. Update prescription medication item in active prescription
-    const updatedMeds = selectedRx.medications.map((m) => {
-      if (m.drugName === originalItem.drugName || (originalItem.brandName && m.brandName === originalItem.brandName)) {
-        return {
-          ...m,
-          brandName: substituteDrug.brandName,
-          drugName: substituteDrug.genericName,
-          unitPrice: substituteDrug.sellingPrice,
-          specialInstructions: `Substituted with ${substituteDrug.brandName} (Batch: ${substituteDrug.batchNumber}) per patient & pharmacist consent.`,
-        };
-      }
-      return m;
-    });
-
-    const updatedRx: Prescription = {
-      ...selectedRx,
-      medications: updatedMeds,
-      totalCost: updatedMeds.reduce((sum, m) => sum + (m.unitPrice * m.quantity), 0),
-    };
-
-    prescriptionLifecycleService.updatePrescription(updatedRx);
-    syncLocalList();
-    setToastMessage(`Substituted with bioequivalent generic: ${substituteDrug.brandName}`);
-    setTimeout(() => setToastMessage(null), 3500);
-  };
+    throw new Error('Medication changes require a new reviewed prescription. No substitution was saved.');
+  }catch(e){setToastMessage(e instanceof Error?e.message:'Operation not saved');}};
 
   // Prescription Amendment Modal State
   const [isAmendmentModalOpen, setIsAmendmentModalOpen] = useState(false);
@@ -248,22 +196,23 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
     patientName: '',
     patientAge: '',
     patientGender: 'Female' as const,
-    patientPhone: '+256 700 000000',
+    patientPhone: '',
     doctorName: '',
-    doctorLicence: 'UMDPC/REG/2026/01',
-    hospitalName: 'Mulago National Referral Hospital',
+    doctorLicence: '',
+    hospitalName: '',
     diagnosis: '',
     refillsAllowed: 0,
     medications: [
       {
         drugName: '',
-        strength: '500mg',
+        drugId: '',
+        strength: '',
         dosageForm: 'Tablets',
         route: 'Oral' as const,
-        dosage: '1 Tablet Once Daily',
-        frequency: 'OD (Once Daily)',
-        duration: '7 Days',
-        quantity: 14,
+        dosage: '',
+        frequency: '',
+        duration: '',
+        quantity: 0,
       },
     ],
   });
@@ -297,113 +246,21 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
   };
 
   // ─── Thermal Print Handlers ────────────────────────────────────────────────
-  const handlePrintLabel = (rx: Prescription) => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-    printWindow.document.write(`
-      <html>
-        <head>
-          <title>Dispensing Slip - ${rx.rxNumber}</title>
-          <style>
-            body { font-family: 'Courier New', monospace; padding: 20px; max-width: 340px; margin: 0 auto; line-height: 1.3; }
-            h2 { text-align: center; margin: 0; font-size: 15px; font-weight: bold; }
-            .meta { font-size: 11px; margin-bottom: 10px; border-bottom: 1px dashed #000; padding-bottom: 8px; }
-            .med-item { margin: 8px 0; border-bottom: 1px dotted #888; padding-bottom: 4px; font-size: 12px; }
-            .warning { font-size: 10px; margin-top: 12px; font-style: italic; text-align: center; }
-            .footer { text-align: center; font-size: 10px; margin-top: 12px; border-top: 1px dashed #000; padding-top: 5px; }
-            .badge { display: inline-block; padding: 2px 6px; font-weight: bold; font-size: 10px; border: 1px solid #000; }
-          </style>
-        </head>
-        <body>
-          <h2>ZENITHRX PHARMACY NETWORK</h2>
-          <p style="text-align:center;font-size:10px;margin:2px 0;">Official NDA Licensed Dispensing Voucher</p>
-          <div class="meta">
-            <div><b>Rx Number:</b> ${rx.rxNumber}</div>
-            <div><b>Issue Date:</b> ${rx.issueDate || rx.date} | <b>Expiry:</b> ${rx.expiryDate || 'N/A'}</div>
-            <div><b>Patient:</b> ${rx.patientName} (${rx.patientAge}y, ${rx.patientGender})</div>
-            <div><b>Phone:</b> ${rx.patientPhone}</div>
-            <div><b>Prescriber:</b> ${rx.prescriberName || rx.doctorName} (${rx.prescriberRegNo || rx.doctorLicence})</div>
-            <div><b>Facility:</b> ${rx.hospitalName}</div>
-            <div><b>Status:</b> <span class="badge">${rx.status.toUpperCase()}</span></div>
-            ${rx.patientAllergies?.length ? `<div style="color:red;font-weight:bold;margin-top:3px;">ALLERGIES: ${rx.patientAllergies.join(', ')}</div>` : ''}
-          </div>
-          <div><b>MEDICATIONS REGIMEN:</b></div>
-          ${rx.medications
-            .map(
-              (m, idx) => `
-            <div class="med-item">
-              <div><b>${idx + 1}. ${m.brandName ? `${m.brandName} (${m.drugName})` : m.drugName} ${m.strength || ''}</b></div>
-              <div><i>Route / Form:</i> ${m.route || 'Oral'} • ${m.dosageForm || 'Tablets'}</div>
-              <div><i>Posology:</i> ${m.dosage || `${m.dose || '1 tab'} ${m.frequency}`}</div>
-              <div><i>Duration:</i> ${m.duration}</div>
-              <div><i>Prescribed:</i> ${m.quantity} | <i>Dispensed:</i> ${m.dispensedQty || 0} | <b>Remaining: ${m.remainingQty ?? (m.quantity - (m.dispensedQty || 0))}</b></div>
-              ${m.specialInstructions ? `<div style="font-size:10px;color:#444;">* ${m.specialInstructions}</div>` : ''}
-            </div>
-          `
-            )
-            .join('')}
-          <div class="warning">Keep all medicines out of reach of children. Store in a cool dry place below 30°C.</div>
-          <div class="footer">
-            Verified by Licensed Pharmacist • Uganda NDA Reg: NDA/P/2026/0491
-          </div>
-        </body>
-      </html>
-    `);
-    printWindow.document.close();
-    printWindow.focus();
-    printWindow.print();
+  const printText=(title:string,text:string)=>{
+    const page=window.open('','_blank');if(!page){setToastMessage('Printing was blocked. Allow the print window and retry.');return;}
+    page.document.title=title;const pre=page.document.createElement('pre');pre.style.whiteSpace='pre-wrap';pre.textContent=text;page.document.body.appendChild(pre);page.focus();page.print();
   };
+  const handlePrintLabel=(rx:Prescription)=>printText('Prescription record',[
+    rx.rxNumber,`Patient: ${rx.patientName}`,`Status: ${rx.status}`,`Verified actor: ${rx.verifiedBy||'Not verified'}`,
+    ...rx.medications.map(m=>`${m.drugName}: ${m.dosage}; ${m.frequency}; ${m.duration}. Prescribed ${m.quantity}; dispensed ${m.dispensedQty}; remaining ${m.quantity-m.dispensedQty}.`),
+    'This prescription record is not proof of payment.'
+  ].join('\n'));
+  const handlePrintPartialSlip=(rx:Prescription,event:PartialDispensingRecord)=>printText('Confirmed dispensing record',[
+    rx.rxNumber,`Patient: ${rx.patientName}`,`Operation: ${event.id}`,`Recorded: ${event.timestamp}`,`Medicine: ${event.drugName}`,
+    `Dispensed: ${event.quantityDispensed}; remaining: ${event.remainingAfter}`,`Batches: ${event.batchNumber}; expiry: ${event.batchExpiry}`,
+    `Verified actor: ${event.dispensingPharmacist}`,'No payment was collected by this dispensing operation.'
+  ].join('\n'));
 
-  const handlePrintPartialSlip = (rx: Prescription, event: PartialDispensingRecord) => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-    printWindow.document.write(`
-      <html>
-        <head>
-          <title>Partial Dispensing Voucher - ${rx.rxNumber}</title>
-          <style>
-            body { font-family: 'Courier New', monospace; padding: 20px; max-width: 340px; margin: 0 auto; line-height: 1.3; }
-            h2 { text-align: center; margin: 0; font-size: 15px; font-weight: bold; }
-            .meta { font-size: 11px; margin-bottom: 8px; border-bottom: 1px dashed #000; padding-bottom: 6px; }
-            .box { border: 2px solid #000; padding: 8px; margin: 10px 0; font-size: 12px; }
-            .footer { text-align: center; font-size: 10px; margin-top: 12px; border-top: 1px dashed #000; padding-top: 5px; }
-          </style>
-        </head>
-        <body>
-          <h2>ZENITHRX PHARMACY</h2>
-          <p style="text-align:center;font-size:10px;margin:2px 0;">PARTIAL DISPENSING & BALANCE COLLECTION VOUCHER</p>
-          <div class="meta">
-            <div><b>Rx Number:</b> ${rx.rxNumber}</div>
-            <div><b>Session #:</b> ${event.sessionNumber} | <b>Date:</b> ${event.timestamp.split('T')[0]}</div>
-            <div><b>Patient:</b> ${rx.patientName} (${rx.patientPhone})</div>
-            <div><b>Prescriber:</b> ${rx.prescriberName || rx.doctorName}</div>
-          </div>
-          <div class="box">
-            <div><b>MEDICATION:</b> ${event.drugName}</div>
-            <div><b>Batch Number:</b> ${event.batchNumber} (Exp: ${event.batchExpiry})</div>
-            <hr style="border:none;border-top:1px dashed #ccc;margin:6px 0;" />
-            <div><b>DISPENSED THIS VISIT:</b> ${event.quantityDispensed} Units</div>
-            <div style="font-size:13px;font-weight:bold;color:#b91c1c;margin-top:4px;">OUTSTANDING BALANCE: ${event.remainingAfter} Units</div>
-            ${event.nextExpectedDate ? `<div><b>Expected Collection Date:</b> ${event.nextExpectedDate}</div>` : ''}
-            <div><b>Session Charge:</b> UGX ${event.totalChargedUgx.toLocaleString()}</div>
-          </div>
-          <div style="font-size:10px;margin-top:6px;">
-            <b>Dispenser:</b> ${event.dispensingPharmacist} (${event.dispensingPharmacistPsu})<br/>
-            <b>Branch:</b> ${event.dispensingBranch}<br/>
-            <b>Reason:</b> ${event.reasonForPartial}
-          </div>
-          <div class="footer">
-            Please present this original slip to collect the remaining balance.
-          </div>
-        </body>
-      </html>
-    `);
-    printWindow.document.close();
-    printWindow.focus();
-    printWindow.print();
-  };
-
-  // ─── Lifecycle Execution Handlers ──────────────────────────────────────────
   const handleOpenPartialModal = (med?: PrescriptionItem) => {
     if (!selectedRx) return;
     const targetMed = med || selectedRx.medications.find((m) => (m.remainingQty ?? m.quantity - (m.dispensedQty || 0)) > 0) || selectedRx.medications[0];
@@ -413,11 +270,11 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
     setIsPartialModalOpen(true);
   };
 
-  const handleConfirmPartialDispense = (e: React.FormEvent) => {
+  const handleConfirmPartialDispense = async (e: React.FormEvent) => {try {
     e.preventDefault();
     if (!selectedRx || !partialSelectedMed) return;
 
-    const result = prescriptionLifecycleService.executePartialDispense({
+    const result = await prescriptionLifecycleService.executePartialDispense({
       rxId: selectedRx.id,
       itemId: partialSelectedMed.id,
       drugName: partialSelectedMed.drugName,
@@ -435,64 +292,54 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
     if (result) {
       syncLocalList();
       setIsPartialModalOpen(false);
-      showToast(`Partially dispensed ${partialQtyToDispense} units. Outstanding balance updated!`);
+      showToast(`Partially dispensed ${partialQtyToDispense} units. Remaining prescribed quantity updated. No payment was collected.`);
       handlePrintPartialSlip(result.rx, result.event);
     }
-  };
+  }catch(e){setToastMessage(e instanceof Error?e.message:'Operation not saved');}};
 
-  const handleVerifyPrescription = (rxId: string) => {
-    const updated = prescriptionLifecycleService.verifyPrescription(
-      rxId,
-      'Pharm. Moses Musoke',
-      'PSU/REG/2020/552'
-    );
-    if (updated) {
-      syncLocalList();
-      showToast(`Prescription ${updated.rxNumber} clinically verified and approved!`);
-    }
-  };
+  const handleVerifyPrescription = (_rxId: string) => setActiveWorkbenchTab('clinicalSafety');
 
-  const handleConfirmRejection = (e: React.FormEvent) => {
+  const handleConfirmRejection = async (e: React.FormEvent) => {try {
     e.preventDefault();
     if (!selectedRx) return;
-    const updated = prescriptionLifecycleService.rejectPrescription(
+    const updated = await prescriptionLifecycleService.rejectPrescription(
       selectedRx.id,
       rejectionReasonInput,
-      'Pharm. Moses Musoke (PSU/REG/2020/552)'
+      ''
     );
     if (updated) {
       syncLocalList();
       setIsRejectModalOpen(false);
       showToast(`Prescription ${updated.rxNumber} has been rejected with recorded clinical reasoning.`);
     }
-  };
+  }catch(e){setToastMessage(e instanceof Error?e.message:'Operation not saved');}};
 
-  const handleConfirmCancellation = (e: React.FormEvent) => {
+  const handleConfirmCancellation = async (e: React.FormEvent) => {try {
     e.preventDefault();
     if (!selectedRx) return;
-    const updated = prescriptionLifecycleService.cancelPrescription(
+    const updated = await prescriptionLifecycleService.cancelPrescription(
       selectedRx.id,
       cancellationReasonInput,
-      'Pharm. Moses Musoke (Supervising Pharmacist)'
+      ''
     );
     if (updated) {
       syncLocalList();
       setIsCancelModalOpen(false);
       showToast(`Prescription ${updated.rxNumber} marked as Cancelled.`);
     }
-  };
+  }catch(e){setToastMessage(e instanceof Error?e.message:'Operation not saved');}};
 
-  const handleConfirmAmendment = (e: React.FormEvent) => {
+  const handleConfirmAmendment = async (e: React.FormEvent) => {try {
     e.preventDefault();
     if (!selectedRx) return;
-    const updated = prescriptionLifecycleService.amendPrescription({
+    const updated = await prescriptionLifecycleService.amendPrescription({
       rxId: selectedRx.id,
       fieldChanged: amendField,
       oldValue: amendOldVal,
       newValue: amendNewVal,
       clinicalJustification: amendJustification,
-      amendedBy: 'Pharm. Moses Musoke',
-      psuNo: 'PSU/REG/2020/552',
+      amendedBy: '',
+      psuNo: '',
       prescriberContacted: amendPrescriberContacted,
       prescriberNotes: amendPrescriberNotes,
     });
@@ -504,21 +351,25 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
       setAmendJustification('');
       showToast(`Prescription ${updated.rxNumber} amended & clinical justification logged.`);
     }
-  };
+  }catch(e){setToastMessage(e instanceof Error?e.message:'Operation not saved');}};
 
-  const handleManualSubmit = () => {
+  const handleManualSubmit = async () => {try {
+    if(!manualForm.patientName.trim()||!manualForm.doctorName.trim()||!manualForm.doctorLicence.trim())throw new Error('Record the patient and prescriber details from the original prescription.');
+    for(const m of manualForm.medications){
+      if(!drugs.some(d=>d.id===m.drugId))throw new Error('Choose a unique exact inventory medicine name. Ambiguous medicines require inventory review.');
+      if(!m.dosage.trim()||!m.frequency.trim()||!m.duration.trim()||!Number.isInteger(Number(m.quantity))||Number(m.quantity)<=0)throw new Error('Complete the prescribed dose, frequency, duration and positive whole quantity for every medicine.');
+    }
     const newRxObj: Prescription = {
-      id: `RX-${Date.now()}`,
-      rxNumber: `RX-2026-${Math.floor(10000 + Math.random() * 90000)}`,
+      id: crypto.randomUUID(),
+      rxNumber: `RX-${crypto.randomUUID()}`,
       issueDate: new Date().toISOString().split('T')[0],
-      expiryDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
       date: new Date().toISOString().split('T')[0],
-      patientName: manualForm.patientName || 'Unknown Patient',
-      patientAge: Number(manualForm.patientAge) || 30,
+      patientName: manualForm.patientName,
+      patientAge: Number(manualForm.patientAge) || 0,
       patientGender: manualForm.patientGender,
       patientPhone: manualForm.patientPhone,
-      doctorName: manualForm.doctorName || 'Dr. Arthur Ssenabulya',
-      prescriberName: manualForm.doctorName || 'Dr. Arthur Ssenabulya',
+      doctorName: manualForm.doctorName,
+      prescriberName: manualForm.doctorName,
       prescriberCadre: 'Medical Officer',
       prescriberRegNo: manualForm.doctorLicence,
       doctorLicence: manualForm.doctorLicence,
@@ -527,21 +378,21 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
       status: 'Pending Verification',
       refillsAllowed: Number(manualForm.refillsAllowed) || 0,
       refillsRemaining: Number(manualForm.refillsAllowed) || 0,
-      totalCost: manualForm.medications.reduce((acc, m) => acc + m.quantity * 1500, 0),
+      totalCost: manualForm.medications.reduce((acc, m) => acc + m.quantity * (drugs.find(d=>d.id===m.drugId)?.sellingPrice||0), 0),
       medications: manualForm.medications.map((m, idx) => ({
         id: `ITEM-${idx + 1}`,
-        drugId: `drug-${idx + 1}`,
+        drugId: m.drugId,
         drugName: m.drugName,
         strength: m.strength,
         dosageForm: m.dosageForm,
-        route: m.route,
+        // Route must be explicitly recorded within the entered dosage; do not infer oral administration.
         dosage: m.dosage,
         frequency: m.frequency,
         duration: m.duration,
         quantity: Number(m.quantity) || 1,
         dispensedQty: 0,
         remainingQty: Number(m.quantity) || 1,
-        unitPrice: 1500,
+        unitPrice: drugs.find(d=>d.id===m.drugId)!.sellingPrice,
         isPOM: true,
         status: 'Pending',
       })),
@@ -549,12 +400,12 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
       amendmentHistory: [],
     };
 
-    prescriptionLifecycleService.addPrescription(newRxObj);
+    const savedRx=await prescriptionLifecycleService.addPrescription(newRxObj);
     syncLocalList();
-    setSelectedRxId(newRxObj.id);
+    setSelectedRxId(savedRx.id);
     setShowAddModal(false);
     showToast(`Prescription ${newRxObj.rxNumber} created and enqueued for verification.`);
-  };
+  }catch(e){setToastMessage(e instanceof Error?e.message:'Operation not saved');}};
 
   const getStatusBadge = (status: string) => {
     switch (status) {
@@ -891,6 +742,7 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
               )}
 
               {/* AI Clinical Contraindication Analysis */}
+              {aiError && <p role="alert" className="p-3 text-red-700">{aiError}</p>}
               {clinicalAnalysis && (
                 <div className="border border-indigo-200 dark:border-indigo-800 bg-indigo-50/50 dark:bg-indigo-950/30 rounded-xl p-4 space-y-3">
                   <div className="flex items-center justify-between">
@@ -909,7 +761,7 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
                           : 'bg-red-100 text-red-800 border border-red-300'
                       }`}
                     >
-                      Risk: {clinicalAnalysis.overallRiskLevel}
+                      Unvalidated AI suggestion: {clinicalAnalysis.overallRiskLevel}
                     </span>
                   </div>
 
@@ -1004,7 +856,7 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
                                   )}
                                 </div>
                                 <div className="text-slate-500 text-[11px] mt-0.5">
-                                  <b>Route:</b> {med.route || 'Oral'} • <b>Form:</b> {med.dosageForm || 'Tablets'} • {med.dosage || `${med.dose || '1 tab'} ${med.frequency}`} ({med.duration})
+                                  <b>Route:</b> {med.route || 'See prescribed dose'} • <b>Form:</b> {med.dosageForm || 'Not recorded'} • {med.dosage || `${med.dose || '1 tab'} ${med.frequency}`} ({med.duration})
                                 </div>
                                 {med.specialInstructions && (
                                   <div className="text-[10px] text-amber-700 dark:text-amber-400 italic">
@@ -1073,120 +925,15 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
                 </div>
               )}
 
-              {/* TAB 2: Partial Dispensing History */}
-              {activeWorkbenchTab === 'partialHistory' && (
-                <div className="space-y-3">
-                  {(!selectedRx.partialDispensingHistory || selectedRx.partialDispensingHistory.length === 0) ? (
-                    <div className="p-8 text-center text-slate-400 border border-dashed rounded-xl">
-                      <History className="w-8 h-8 mx-auto mb-1 text-slate-300" />
-                      <p className="font-bold text-xs">No partial dispensing sessions recorded yet.</p>
-                      <p className="text-[11px]">Execute a partial dispense when stock is limited or patient requests split quantities.</p>
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {selectedRx.partialDispensingHistory.map((hist) => (
-                        <div
-                          key={hist.id}
-                          className="p-3.5 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3 text-xs"
-                        >
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-2">
-                              <span className="font-black bg-amber-100 text-amber-900 px-2 py-0.5 rounded text-[10px]">
-                                Session #{hist.sessionNumber}
-                              </span>
-                              <span className="font-bold text-slate-900 dark:text-slate-100">{hist.drugName}</span>
-                            </div>
-                            <p className="text-slate-500 text-[11px]">
-                              Dispensed: <b>{hist.quantityDispensed} units</b> (Batch: {hist.batchNumber}, Exp: {hist.batchExpiry}) • Outstanding Balance: <b className="text-amber-600">{hist.remainingAfter} units</b>
-                            </p>
-                            <p className="text-[10px] text-slate-400">
-                              By {hist.dispensingPharmacist} ({hist.dispensingPharmacistPsu}) at {new Date(hist.timestamp).toLocaleDateString()}
-                            </p>
-                          </div>
-
-                          <button
-                            onClick={() => handlePrintPartialSlip(selectedRx, hist)}
-                            className="px-3 py-1.5 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 hover:bg-slate-50 text-slate-700 dark:text-slate-200 rounded-lg font-bold text-xs flex items-center gap-1 cursor-pointer shrink-0"
-                          >
-                            <Printer className="w-3 h-3" />
-                            <span>Voucher</span>
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* TAB 3: Prescription Amendments History */}
-              {activeWorkbenchTab === 'amendments' && (
-                <div className="space-y-3">
-                  {(!selectedRx.amendmentHistory || selectedRx.amendmentHistory.length === 0) ? (
-                    <div className="p-8 text-center text-slate-400 border border-dashed rounded-xl">
-                      <FileEdit className="w-8 h-8 mx-auto mb-1 text-slate-300" />
-                      <p className="font-bold text-xs">No clinical amendments recorded on this prescription.</p>
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {selectedRx.amendmentHistory.map((amd) => (
-                        <div
-                          key={amd.id}
-                          className="p-3.5 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1.5 text-xs"
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="font-extrabold text-amber-900 dark:text-amber-300 bg-amber-100 dark:bg-amber-950 px-2 py-0.5 rounded text-[10px]">
-                              Modified: {amd.fieldChanged}
-                            </span>
-                            <span className="text-[10px] text-slate-400">
-                              {new Date(amd.timestamp).toLocaleString()}
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-2 gap-2 text-[11px] bg-white dark:bg-slate-900 p-2 rounded border border-slate-200 dark:border-slate-800">
-                            <div>
-                              <span className="text-slate-400 block">Original Value:</span>
-                              <span className="font-bold text-rose-600 line-through">{amd.oldValue}</span>
-                            </div>
-                            <div>
-                              <span className="text-slate-400 block">Amended Value:</span>
-                              <span className="font-bold text-emerald-600">{amd.newValue}</span>
-                            </div>
-                          </div>
-                          <p className="text-slate-600 dark:text-slate-300 text-[11px]">
-                            <b>Clinical Reason:</b> {amd.clinicalJustification}
-                          </p>
-                          <p className="text-[10px] text-slate-400">
-                            Amended by {amd.amendedBy} ({amd.psuNo}) • Prescriber Contacted: {amd.prescriberContacted ? '✓ Yes' : '✕ No'} ({amd.prescriberNotes})
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
+              {(activeWorkbenchTab === 'partialHistory'||activeWorkbenchTab === 'amendments') && <div className="space-y-2">
+                <p>Confirmed database events. Historical browser-only records are not treated as clinical evidence.</p>
+                {(selectedRx.clinicalEvents||[]).filter(e=>activeWorkbenchTab==='partialHistory'?['dispense','sale'].includes(e.kind):e.kind==='prescription_amend').map(e=><div key={e.id} className="border p-3"><p>{e.created_at} ? {e.kind} ? actor {e.actor_id}</p><pre className="whitespace-pre-wrap text-xs">{JSON.stringify(e.details,null,2)}</pre></div>)}
+              </div>}
 
               {/* TAB 4: Patient Medication Profile & Clinical Safety Engine */}
               {activeWorkbenchTab === 'clinicalSafety' && (
                 <div className="space-y-3">
-                  <PatientClinicalProfileInspector
-                    prescriptionId={selectedRx.id}
-                    prescriptionRefNo={selectedRx.rxNumber}
-                    patientName={selectedRx.patientName}
-                    patientId={selectedRx.customerId || 'cust-1'}
-                    prescribedDrugNames={selectedRx.medications.map(m => m.name || m.brandName || m.genericName || 'Medicine')}
-                    pharmacistName="Dr. Arthur Ssenabulya"
-                    pharmacistPsuNo="PSU-2021-0892"
-                    onDecisionSubmitted={(action, rationale) => {
-                      if (action === 'overridden_with_justification') {
-                        setToastMessage(`Prescription safety override recorded with clinical rationale: "${rationale?.substring(0, 45)}..."`);
-                      } else if (action === 'rejected_safety_grounds') {
-                        setIsRejectModalOpen(true);
-                      } else if (action === 'approved_safe') {
-                        if (selectedRx.status === 'Pending' || selectedRx.status === 'Pending Verification') {
-                          handleVerifyPrescription(selectedRx.id);
-                        }
-                      }
-                    }}
-                  />
+                  <ClinicalPrescriptionReview key={selectedRx.id} prescription={selectedRx} onCommitted={syncLocalList} />
                 </div>
               )}
 
@@ -1237,10 +984,9 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
                   {/* Action 3: Complete Full Dispense */}
                   {selectedRx.status !== 'Fully Dispensed' && selectedRx.status !== 'Dispensed' && selectedRx.status !== 'Rejected' && selectedRx.status !== 'Cancelled' && (
                     <button
-                      onClick={() => {
-                        handleDispense(selectedRx.id);
-                        syncLocalList();
-                        showToast(`Prescription ${selectedRx.rxNumber} fully dispensed!`);
+                      disabled={!canDispense(selectedRx)}
+                      onClick={async () => {
+                        if(await handleDispense(selectedRx.id))showToast(`Prescription ${selectedRx.rxNumber}: dispensing confirmed by the database.`);
                       }}
                       className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black shadow-md transition-all cursor-pointer flex items-center gap-1.5"
                     >
@@ -1331,10 +1077,10 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
               {/* Active FEFO Batch Selector */}
               <div>
                 <FefoBatchSelector
-                  drugId={partialSelectedMed.drugId || partialSelectedMed.id || 'DRUG-001'}
+                  drugId={partialSelectedMed.drugId || ''}
                   drugName={partialSelectedMed.brandName || partialSelectedMed.drugName}
                   requestedQuantity={partialQtyToDispense}
-                  treatmentDurationDays={30}
+                  treatmentDurationDays={0}
                   selectedBatchNumber={partialBatchNo}
                   onSelectBatch={(batch, overrideReason) => {
                     setPartialBatchNo(batch.batchNumber);
@@ -1355,10 +1101,10 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
                   onChange={(e) => setPartialReason(e.target.value)}
                   className="w-full p-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-medium text-xs"
                 >
-                  <option value="Temporary local pharmacy stock deficit. Remaining quantity reserved upon restock.">Temporary local pharmacy stock deficit</option>
+                  <option value="Temporary stock deficit; remaining quantity is not reserved.">Temporary local pharmacy stock deficit</option>
                   <option value="Patient requested split dose due to immediate budget constraint.">Patient requested split quantity (Financial)</option>
                   <option value="Short-course trial to monitor adverse reaction/tolerance before full issue.">Trial course to monitor drug tolerance</option>
-                  <option value="Central warehouse supply delayed; balance promised on collection date.">Central supply in-transit</option>
+                  <option value="Supply delayed; no collection date confirmed.">Central supply in-transit</option>
                 </select>
               </div>
 
@@ -1377,10 +1123,10 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
 
                 <div>
                   <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">
-                    Session Cost (UGX)
+                    Medicine valuation (no payment collected)
                   </label>
                   <div className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold text-xs text-slate-800 dark:text-slate-200">
-                    {formatUGX(partialQtyToDispense * (partialSelectedMed.unitPrice || 1000))}
+                    {formatUGX(partialQtyToDispense * partialSelectedMed.unitPrice)}
                   </div>
                 </div>
               </div>
@@ -1820,13 +1566,14 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
                               ...manualForm.medications,
                               {
                                 drugName: '',
-                                strength: '500mg',
+        drugId: '',
+                                strength: '',
                                 dosageForm: 'Tablets',
                                 route: 'Oral' as const,
-                                dosage: '1 Tablet Once Daily',
-                                frequency: 'OD (Once Daily)',
-                                duration: '7 Days',
-                                quantity: 14,
+                                dosage: '',
+                                frequency: '',
+                                duration: '',
+                                quantity: 0,
                               },
                             ],
                           })
@@ -1841,19 +1588,11 @@ export const PrescriptionProcessing: React.FC<PrescriptionProcessingProps> = ({
                       <div key={idx} className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-6 gap-2">
                         <div className="sm:col-span-2">
                           <label className="text-[10px] text-slate-500 font-bold">Drug Name *</label>
-                          <input
-                            type="text"
-                            placeholder="e.g. Amlodipine"
-                            value={m.drugName}
-                            onChange={(e) => {
-                              const copy = [...manualForm.medications];
-                              copy[idx].drugName = e.target.value;
-                              setManualForm({ ...manualForm, medications: copy });
-                            }}
-                            className="w-full p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold"
-                          />
+                          <select aria-label="Exact inventory medicine" value={m.drugId} onChange={e=>{const drug=drugs.find(d=>d.id===e.target.value);const copy=[...manualForm.medications];copy[idx]={...copy[idx],drugId:drug?.id||'',drugName:drug?.brandName||''};setManualForm({...manualForm,medications:copy});}} className="w-full p-2 border rounded bg-white dark:bg-slate-900"><option value="">Select medicine</option>{drugs.map(d=><option value={d.id} key={d.id}>{d.brandName} ? {d.genericName} ? {d.unit} ? {d.id}</option>)}</select>
                         </div>
                         <div>
+                          <label className="text-[10px] text-slate-500 font-bold">Prescribed dose *</label>
+                          <input value={m.dosage} onChange={e=>{const copy=[...manualForm.medications];copy[idx].dosage=e.target.value;setManualForm({...manualForm,medications:copy});}} className="w-full p-1.5 border rounded" />
                           <label className="text-[10px] text-slate-500 font-bold">Strength</label>
                           <input
                             type="text"

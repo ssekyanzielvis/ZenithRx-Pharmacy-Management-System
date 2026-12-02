@@ -130,7 +130,7 @@ export const AdminPackages: React.FC<AdminPackagesProps> = ({
     if (st === 'adminRevenueLedger') return 'revenueLedger';
     if (st === 'adminMatrix') return 'matrix';
     if (st === 'adminUsers') return 'userAccounts';
-    if (st === 'adminBilling') return 'revenueLedger';
+    if (st === 'adminBilling') return 'showcase';
     if (st === 'adminRegister') return 'addClient';
     return 'pharmacyRegistry';
   };

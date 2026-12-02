@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ModuleTab } from '../types';
 import {
   LayoutDashboard,
@@ -157,7 +157,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           description: 'Overview of all subscribed pharmacies & NDA compliance',
           icon: <Building2 className="w-4 h-4 text-emerald-400" />,
           badge: 'Super Admin',
-          badgeColor: 'bg-emerald-600 text-white',
+          badgeColor: 'bg-emerald-700 text-white',
         },
         {
           id: 'adminCapacity',
@@ -239,7 +239,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           description: 'Annual practicing certificates & supervisory credentials',
           icon: <Award className="w-4 h-4 text-emerald-400" />,
           badge: 'PSU',
-          badgeColor: 'bg-emerald-600 text-white',
+          badgeColor: 'bg-emerald-700 text-white',
         },
         {
           id: 'adminMedicineCatalogue',
@@ -269,7 +269,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           description: 'Double-entry bookkeeping, 18% URA VAT & system-mediated payments',
           icon: <DollarSign className="w-4 h-4 text-emerald-400" />,
           badge: 'Accounting',
-          badgeColor: 'bg-emerald-600 text-white font-bold',
+          badgeColor: 'bg-emerald-700 text-white font-bold',
         },
         {
           id: 'adminBilling',
@@ -324,7 +324,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           description: 'Prescribed vs generic/therapeutic interchange, NTI safety & NDA labels',
           icon: <ArrowLeftRight className="w-4 h-4 text-teal-400" />,
           badge: 'Interchange',
-          badgeColor: 'bg-teal-600 text-white font-bold',
+          badgeColor: 'bg-teal-700 text-white font-bold',
         },
         {
           id: 'pharmacistInterventions',
@@ -332,7 +332,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           description: 'Dose clarifications, interactions, allergy & prescriber modifications',
           icon: <Stethoscope className="w-4 h-4 text-teal-500" />,
           badge: 'GPP',
-          badgeColor: 'bg-teal-600 text-white font-bold',
+          badgeColor: 'bg-teal-700 text-white font-bold',
         },
         {
           id: 'adrReporting',
@@ -346,7 +346,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           description: 'Physical walk-in queue (#A023, EWT) & virtual clinical desk',
           icon: <Stethoscope className="w-4 h-4 text-sky-500" />,
           badge: 'Smart Queue',
-          badgeColor: 'bg-emerald-600 text-white font-bold',
+          badgeColor: 'bg-emerald-700 text-white font-bold',
         },
         {
           id: 'adminAdherenceRefill',
@@ -374,7 +374,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           id: 'medicineRecall',
           label: 'Medicine Recall Command',
           description: 'Multi-branch batch isolation, POS lock & patient safety outreach',
-          icon: <AlertOctagon className="w-4 h-4 text-red-500" />,
+          icon: <AlertOctagon className="w-4 h-4 text-red-700" />,
           badge: 'NDA Recall',
           badgeColor: 'bg-red-600 text-white font-bold',
         },
@@ -403,7 +403,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           description: 'Live queue of patient PWA orders — verify, dispatch & track delivery',
           icon: <ShoppingBag className="w-4 h-4 text-emerald-500" />,
           badge: 3,
-          badgeColor: 'bg-emerald-600 text-white font-bold',
+          badgeColor: 'bg-emerald-700 text-white font-bold',
         },
         {
           id: 'adminOrdersDelivery',
@@ -425,7 +425,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           description: 'Multi-channel alerting, SMS dispatch & live audit logs across all 10 categories',
           icon: <Bell className="w-4 h-4 text-emerald-500" />,
           badge: '10 Cats',
-          badgeColor: 'bg-emerald-600 text-white font-bold',
+          badgeColor: 'bg-emerald-700 text-white font-bold',
         },
         {
           id: 'financialAccounting',
@@ -433,7 +433,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           description: 'P&L statements, COGS, OpEx ledger, cash drawer & channel recon',
           icon: <Scale className="w-4 h-4 text-emerald-500" />,
           badge: 'P&L',
-          badgeColor: 'bg-emerald-600 text-white font-bold',
+          badgeColor: 'bg-emerald-700 text-white font-bold',
         },
         {
           id: 'payments',
@@ -488,7 +488,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           description: 'Customer & supplier returns, 4-path disposition & credit notes',
           icon: <RotateCcw className="w-4 h-4 text-teal-500" />,
           badge: '4-Path',
-          badgeColor: 'bg-teal-600 text-white font-bold',
+          badgeColor: 'bg-teal-700 text-white font-bold',
         },
         {
           id: 'procureToPay',
@@ -496,7 +496,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           description: '9-Stage requisition, PO, GRN, batch reg, QC, 3-way match & settlement',
           icon: <Layers className="w-4 h-4 text-emerald-400" />,
           badge: '9-Stage',
-          badgeColor: 'bg-emerald-600 text-white font-bold',
+          badgeColor: 'bg-emerald-700 text-white font-bold',
         },
         {
           id: 'storageAndTransfers',
@@ -504,7 +504,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           description: 'Store rooms, shelf/bin maps & inter-branch transfer gates',
           icon: <Boxes className="w-4 h-4 text-teal-400" />,
           badge: 'Topology',
-          badgeColor: 'bg-teal-600 text-white font-bold',
+          badgeColor: 'bg-teal-700 text-white font-bold',
         },
         {
           id: 'invoiceReconciliation',
@@ -512,7 +512,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           description: '3-Way Matching: PO × GRN × Invoice with tolerance & disputes',
           icon: <Scale className="w-4 h-4 text-amber-400" />,
           badge: '3-Way',
-          badgeColor: 'bg-amber-600 text-white font-bold',
+          badgeColor: 'bg-amber-800 text-white font-bold',
         },
         {
           id: 'supplierManagement',
@@ -557,7 +557,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           description: 'Configure clinical screenings, vaccinations & delivery offerings',
           icon: <Stethoscope className="w-4 h-4 text-emerald-500" />,
           badge: 'Services',
-          badgeColor: 'bg-emerald-600 text-white font-bold',
+          badgeColor: 'bg-emerald-700 text-white font-bold',
         },
       ],
     },
@@ -606,13 +606,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
           description: 'Patient consent, PHI access logs, 7-yr retention',
           icon: <Eye className="w-4 h-4" />,
           badge: 'PHI / GDPR',
-          badgeColor: 'bg-teal-600 text-white font-bold',
+          badgeColor: 'bg-teal-700 text-white font-bold',
         },
       ],
     },
   ];
 
-  const categories = isAdminContext ? adminCategories : userCategories;
+  const [navigationSearch,setNavigationSearch]=useState('');
+  const sidebarRef=useRef<HTMLElement>(null);
+  const [mobile,setMobile]=useState(()=>window.innerWidth<1024);
+  useEffect(()=>{const media=window.matchMedia('(max-width:1023px)');const update=()=>setMobile(media.matches);media.addEventListener('change',update);return()=>media.removeEventListener('change',update);},[]);
+  useEffect(()=>{if(!isOpen||!mobile)return;const previous=document.activeElement as HTMLElement|null;const main=document.getElementById('main-content')||document.getElementById('fixture-main');const header=sidebarRef.current?.closest('.zr-page')?.querySelector<HTMLElement>(':scope > header');const blocked=[main,header].filter((x):x is HTMLElement=>!!x);const old=blocked.map(el=>el.inert);blocked.forEach(el=>el.inert=true);sidebarRef.current?.querySelector<HTMLButtonElement>('button')?.focus();return()=>{blocked.forEach((el,i)=>el.inert=old[i]);if(previous?.isConnected)previous.focus();};},[isOpen,mobile]);
+  const categories = (isAdminContext ? adminCategories : userCategories).map(category=>({...category,items:category.items.filter(item=>canUserAccessTab(user,item.id).allowed && `${item.label} ${item.description}`.toLowerCase().includes(navigationSearch.toLowerCase()))})).filter(category=>category.items.length);
+  const navigate=(tab:ModuleTab)=>{setActiveTab(tab);if(window.innerWidth<1024)setIsOpen(false);};
 
   return (
     <>
@@ -624,7 +630,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         />
       )}
 
-      <aside
+      <aside role={mobile&&isOpen?'dialog':'complementary'} aria-modal={mobile&&isOpen?true:undefined} data-open={isOpen} id="primary-navigation" ref={sidebarRef} aria-label="Pharmacy navigation" onKeyDown={event=>{if(event.key==='Escape'&&window.innerWidth<1024){setIsOpen(false);return;}if(event.key==='Tab'&&isOpen&&window.innerWidth<1024){const items=(Array.from(sidebarRef.current?.querySelectorAll('button:not(:disabled),input,a[href]')||[]) as HTMLElement[]).filter(el=>el.getClientRects().length);const first=items[0],last=items[items.length-1];if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}}}}
         className={`fixed lg:static top-0 left-0 z-40 lg:z-30 min-h-full h-screen lg:h-auto self-stretch bg-white dark:bg-[#0D1A2A] border-r border-slate-200/90 dark:border-slate-700/70 transition-all duration-300 flex flex-col justify-between select-none shadow-xl lg:shadow-none shrink-0 ${
           isOpen ? 'translate-x-0 w-72 max-w-[85vw] lg:max-w-none' : '-translate-x-full lg:translate-x-0 lg:w-16'
         }`}
@@ -633,7 +639,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="p-3.5 border-b border-slate-200/90 dark:border-slate-700/70 bg-slate-50/60 dark:bg-[#0A1520]/80 flex items-center justify-between gap-2">
         {isOpen ? (
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-emerald-600 flex items-center justify-center p-1 shadow-xs shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-emerald-700 flex items-center justify-center p-1 shadow-xs shrink-0">
               <div className="grid grid-cols-2 gap-0.5 w-full h-full transform rotate-45 items-center justify-center">
                 <div className="bg-white rounded-xs opacity-95"></div>
                 <div className="bg-blue-200 rounded-xs"></div>
@@ -651,7 +657,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
         ) : (
-          <div className="w-8 h-8 rounded-lg bg-emerald-600 flex items-center justify-center p-1 mx-auto shadow-xs">
+          <div className="w-8 h-8 rounded-lg bg-emerald-700 flex items-center justify-center p-1 mx-auto shadow-xs">
             <div className="grid grid-cols-2 gap-0.5 w-full h-full transform rotate-45">
               <div className="bg-white rounded-xs opacity-95"></div>
               <div className="bg-blue-200 rounded-xs"></div>
@@ -677,7 +683,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {isAdminContext ? (
           <div className="space-y-1.5">
             <button
-              onClick={() => setActiveTab('overview')}
+              onClick={() => navigate('overview')}
               className="w-full text-left px-3 py-2.5 rounded-xl text-xs font-bold flex items-center gap-3 transition-all cursor-pointer text-blue-700 dark:text-blue-300 bg-blue-50/80 dark:bg-blue-900/30 hover:bg-blue-100/80 dark:hover:bg-blue-900/50 border border-blue-200 dark:border-blue-800 shadow-xs"
               title="Switch to Pharmacy Counter / Clinical Operations"
             >
@@ -688,7 +694,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ) : (
           <div className="space-y-1.5">
             <button
-              onClick={() => setActiveTab('overview')}
+              onClick={() => navigate('overview')}
               className={`w-full text-left px-3 py-2.5 rounded-xl text-xs font-bold flex items-center gap-3 transition-all cursor-pointer ${
                 activeTab === 'overview'
                   ? 'bg-blue-50 dark:bg-blue-900/40 text-blue-800 dark:text-blue-200 border-l-4 border-blue-600 shadow-xs'
@@ -697,7 +703,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               title="Platform Overview Landing Page"
             >
               <LayoutDashboard className="w-4.5 h-4.5 shrink-0 text-blue-600" />
-              {isOpen && <span className="truncate">Platform Overview</span>}
+              {isOpen && <span className="truncate">Workspace home</span>}
             </button>
 
             {/* SEND FEEDBACK BUTTON IN USER NAVIGATION PANEL */}
@@ -721,7 +727,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
 
             {/* Switch to Admin Control Plane if user is Super Admin */}
-            {user?.isSuperAdmin && (
+            {(user?.isSuperAdmin || user?.isPlatformAdmin) && (
               <button
                 onClick={() => setActiveTab('adminControlPlane')}
                 className="w-full text-left px-3 py-2.5 rounded-xl text-xs font-bold flex items-center gap-3 transition-all cursor-pointer text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 shadow-xs"
@@ -735,6 +741,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
 
         {/* Categories Section */}
+        {isOpen&&<label className="block px-1 text-sm font-semibold">Find a workspace<input type="search" className="zr-input mt-2" value={navigationSearch} onChange={event=>setNavigationSearch(event.target.value)} placeholder="Search tasks?"/></label>}
+        {isOpen&&!categories.length&&<p role="status" className="p-3 text-sm">No permitted tasks match your search.</p>}
         {categories.map((cat) => {
           const isCatExpanded = expandedCategories[cat.id] ?? true;
 
@@ -744,7 +752,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {/* Category Header Button */}
               {isOpen ? (
                 <button
-                  onClick={() => toggleCategory(cat.id)}
+                  aria-expanded={isCatExpanded} onClick={() => toggleCategory(cat.id)}
                   className="w-full px-2 py-1.5 flex items-center justify-between text-[11px] font-extrabold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 uppercase tracking-wider transition-colors cursor-pointer group"
                 >
                   <span className="flex items-center gap-1.5 truncate">
@@ -770,7 +778,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     return (
                       <button
                         key={item.id}
-                        onClick={() => setActiveTab(item.id)}
+                        aria-label={item.label} aria-current={isActive?'page':undefined} onClick={() => navigate(item.id)}
                         className={`w-full text-left px-3 py-2 rounded-xl text-xs flex items-center gap-3 transition-all cursor-pointer relative group ${
                           isActive
                             ? 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-900 dark:text-emerald-200 font-bold border-l-4 border-emerald-600 dark:border-emerald-500 shadow-xs'

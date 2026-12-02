@@ -53,9 +53,7 @@ function dbToDomain(row: DbTenant): ClientSubscription {
 }
 
 export async function getAllTenants(): Promise<ClientSubscription[]> {
-  if (!isSupabaseConfigured || !supabase) {
-    return INITIAL_CLIENT_SUBSCRIPTIONS;
-  }
+  if (!isSupabaseConfigured || !supabase) throw new Error('Database unavailable; operation was not committed.');
   const { data, error } = await supabase
     .from('tenants')
     .select('*')
@@ -66,9 +64,7 @@ export async function getAllTenants(): Promise<ClientSubscription[]> {
 }
 
 export async function getTenantById(id: string): Promise<ClientSubscription | null> {
-  if (!isSupabaseConfigured || !supabase) {
-    return INITIAL_CLIENT_SUBSCRIPTIONS.find(t => t.id === id) ?? null;
-  }
+  if (!isSupabaseConfigured || !supabase) throw new Error('Database unavailable; operation was not committed.');
   const { data, error } = await supabase
     .from('tenants')
     .select('*')
@@ -83,7 +79,7 @@ export async function updateTenantFeatures(
   id: string,
   features: ClientSubscription['allowedFeatures']
 ): Promise<void> {
-  if (!isSupabaseConfigured || !supabase) return;
+  if (!isSupabaseConfigured || !supabase) throw new Error('Database unavailable; operation was not committed.');
   const { error } = await (supabase
     .from('tenants') as any)
     .update({

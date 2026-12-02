@@ -1,4 +1,8 @@
-import React, { useState, useMemo } from 'react';
+import {cataloguePage} from '../lib/cataloguePage';
+import {Dialog} from './ui/DesignSystem';
+import {PosPaymentPanel} from './PosPaymentPanel';
+import type {PosPayment} from '../services/posPaymentService';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { DrugItem, POSTransaction, Prescription } from '../types';
 import {
   POSCartItem,
@@ -63,7 +67,7 @@ interface PointOfSaleProps {
   drugs: DrugItem[];
   prescriptions?: Prescription[];
   transactions?: POSTransaction[];
-  onCompleteSale?: (transaction: POSTransaction) => void;
+  onCompleteSale?: (transaction: POSTransaction) => Promise<void>;
   openBarcodeScanner: () => void;
   currentCashierName?: string;
 }
@@ -104,8 +108,8 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
   const [cashTendered, setCashTendered] = useState<number>(0);
   const [momoProvider, setMomoProvider] = useState<'MTN MoMo' | 'Airtel Money'>('MTN MoMo');
   const [momoPhone, setMomoPhone] = useState('');
-  const [momoRef, setMomoRef] = useState(`MM-TX-${Math.floor(100000 + Math.random() * 900000)}`);
-  const [cardAuthCode, setCardAuthCode] = useState(`AUTH-${Math.floor(100000 + Math.random() * 900000)}`);
+  const [momoRef, setMomoRef] = useState('');
+  const [cardAuthCode, setCardAuthCode] = useState('');
   const [creditDueDate, setCreditDueDate] = useState('2026-04-24');
   const [insuranceCoveredRatio, setInsuranceCoveredRatio] = useState<number>(0.8); // 80% insurance covered
 
@@ -126,10 +130,14 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
   const [refundTargetTx, setRefundTargetTx] = useState<POSSalesTransaction | null>(null);
   const [refundAmount, setRefundAmount] = useState<number>(0);
   const [refundReason, setRefundReason] = useState('');
-  const [refundDisposition, setRefundDisposition] = useState<'return_to_saleable_stock' | 'quarantine' | 'destruction'>('return_to_saleable_stock');
+  const [refundDisposition, setRefundDisposition] = useState<'return_to_saleable_stock' | 'quarantine' | 'destruction'>('quarantine');
 
   // Transactions list
-  const [posTransactions, setPosTransactions] = useState<POSSalesTransaction[]>(() => getAllPOSTransactions());
+  const [posTransactions, setPosTransactions] = useState<POSSalesTransaction[]>([]);
+  const [persistenceError,setPersistenceError]=useState<string|null>(null);
+  const busy=useRef(false);
+  const operationId=useRef(crypto.randomUUID());
+  useEffect(()=>{let active=true;void getAllPOSTransactions().then(rows=>{if(active)setPosTransactions(rows);}).catch(e=>{if(active)setPersistenceError(e.message);});return()=>{active=false;};},[]);
   const [txSearchQuery, setTxSearchQuery] = useState('');
   const [txFilterStatus, setTxFilterStatus] = useState<string>('all');
 
@@ -147,16 +155,21 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
   const patientPayableAmount = isInsurance ? netTotal - insuranceCoveredAmount : netTotal;
   const cashChange = paymentMethod === 'Cash' && cashTendered > 0 ? Math.max(0, cashTendered - patientPayableAmount) : 0;
 
+  const [cataloguePageIndex, setCataloguePageIndex] = useState(0);
+  useEffect(() => setCataloguePageIndex(0), [searchTerm, drugs]);
   // Filtered drugs
   const filteredDrugs = useMemo(() => {
+    const query = searchTerm.toLowerCase();
     return drugs.filter(
       (d) =>
-        d.brandName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        d.genericName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        d.brandName.toLowerCase().includes(query) ||
+        d.genericName.toLowerCase().includes(query) ||
         d.barcode.includes(searchTerm) ||
-        d.category.toLowerCase().includes(searchTerm.toLowerCase())
+        d.category.toLowerCase().includes(query)
     );
   }, [drugs, searchTerm]);
+
+  const catalogue = cataloguePage<DrugItem>(filteredDrugs, cataloguePageIndex);
 
   // Filtered transactions history
   const filteredTransactions = useMemo(() => {
@@ -176,9 +189,9 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
     const batches = getAvailableBatchesForDrug(drug.id);
     const defaultBatch = batches[0] || {
       batchNumber: drug.batchNumber || 'BAT-DEFAULT',
-      expiryDate: drug.expiryDate || '2027-12-31',
+      expiryDate: drug.expiryDate,
       shelfLocation: drug.shelfLocation || 'Shelf A1',
-      stockQuantity: drug.stockQty || 100,
+      stockQuantity: drug.stockQty,
     };
 
     setCart((prev) => {
@@ -304,16 +317,21 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
   };
 
   // Complete POS Sale
-  const handleCheckout = () => {
+  const [verifiedPayment,setVerifiedPayment]=useState<PosPayment|null>(null);
+  const [isSubmitting,setIsSubmitting]=useState(false);
+  const handleCheckout = async () => {if(busy.current)return;busy.current=true;setIsSubmitting(true);setPersistenceError(null);try {
     if (cart.length === 0) return;
 
-    const tx = processPOSSalesTransaction({
+    const tx = await processPOSSalesTransaction({
+      operationId: operationId.current,
+      paymentId: paymentMethod!=='Cash'?verifiedPayment?.id:undefined,
       saleType,
       customerType,
       patientId,
       customerName,
       customerPhone: customerPhone || undefined,
       prescriptionId,
+      expectedRevision:paymentMethod!=='Cash'&&verifiedPayment?verifiedPayment.quote.expectedRevision:prescriptions.find(rx=>rx.id===prescriptionId)?.revision,
       prescriptionRefNo,
       prescriberName,
       prescriberLicenceNo,
@@ -323,7 +341,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
       orderDiscountUgx: orderDiscountAmount,
       discountReason: discountReason || undefined,
       paymentMethod,
-      cashTenderedUgx: paymentMethod === 'Cash' ? cashTendered || patientPayableAmount : undefined,
+      cashTenderedUgx: paymentMethod === 'Cash' ? cashTendered : undefined,
       momoProvider: paymentMethod === 'Mobile Money' ? momoProvider : undefined,
       momoPhone: paymentMethod === 'Mobile Money' ? momoPhone || customerPhone : undefined,
       momoReference: paymentMethod === 'Mobile Money' ? momoRef : undefined,
@@ -332,9 +350,14 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
       insuranceCoveredUgx: isInsurance ? insuranceCoveredAmount : 0,
     });
 
+    setCompletedReceipt(tx);
+    setCart([]);
+    setVerifiedPayment(null);
+    // Refresh errors cannot undo a confirmed sale.
+    try {
     // Notify legacy hook if provided
     if (onCompleteSale) {
-      onCompleteSale({
+      await onCompleteSale({
         id: tx.id,
         receiptNo: tx.receiptNo,
         customerName: tx.customerName,
@@ -360,55 +383,60 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
       });
     }
 
-    setPosTransactions(getAllPOSTransactions());
+    } catch {setPersistenceError('Sale committed. Inventory refresh failed; reload records before the next sale.');}
     setCompletedReceipt(tx);
+    setPosTransactions(prev=>[tx,...prev.filter(t=>t.id!==tx.id)]);
+    operationId.current=crypto.randomUUID();
     setCart([]);
+    setPrescriptionId(undefined);
+    setPrescriptionRefNo(undefined);
     setCashTendered(0);
     setOrderDiscountPercent(0);
     setDiscountReason('');
-  };
+  }catch(e){setPersistenceError(e instanceof Error?e.message:'Operation not confirmed');}finally{busy.current=false;setIsSubmitting(false);}};
 
   // Void Transaction Handler
-  const handleExecuteVoid = (e: React.FormEvent) => {
+  const handleExecuteVoid = async (e: React.FormEvent) => {if(busy.current)return;busy.current=true;setPersistenceError(null);try {
     e.preventDefault();
     if (!voidTargetTx || !voidReason) return;
 
-    voidPOSSalesTransaction(
+    await voidPOSSalesTransaction(
       voidTargetTx.id,
       voidReason,
-      voidSupervisorCode || 'PIN-9912',
+      voidSupervisorCode,
       currentCashierName
     );
 
-    setPosTransactions(getAllPOSTransactions());
+    setPosTransactions(await getAllPOSTransactions());
     setVoidTargetTx(null);
     setVoidReason('');
-  };
+  }catch(e){setPersistenceError(e instanceof Error?e.message:'Operation not confirmed');}finally{busy.current=false;}};
 
   // Refund Transaction Handler
-  const handleExecuteRefund = (e: React.FormEvent) => {
+  const handleExecuteRefund = async (e: React.FormEvent) => {if(busy.current)return;busy.current=true;setPersistenceError(null);try {
     e.preventDefault();
     if (!refundTargetTx || refundAmount <= 0) return;
 
-    refundPOSSalesTransaction(
+    await refundPOSSalesTransaction(
       refundTargetTx.id,
       refundAmount,
       refundReason || 'Customer return within standard dispensing return window',
       refundDisposition
     );
 
-    setPosTransactions(getAllPOSTransactions());
+    setPosTransactions(await getAllPOSTransactions());
     setRefundTargetTx(null);
     setRefundAmount(0);
     setRefundReason('');
-  };
+  }catch(e){setPersistenceError(e instanceof Error?e.message:'Operation not confirmed');}finally{busy.current=false;}};
 
   const dailyZReport: POSDailyZReport = useMemo(() => {
     return generatePOSDailyZReport(new Date().toISOString().slice(0, 10), currentCashierName);
   }, [posTransactions, currentCashierName]);
 
   return (
-    <div className="space-y-6">
+    <div className="zr-workspace space-y-6">
+      {persistenceError && <p role="alert" className="p-4 bg-red-50 text-red-800">{persistenceError}</p>}
       {/* Top Banner & View Switcher */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -459,7 +487,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
             }`}
           >
             <Receipt className="w-3.5 h-3.5" />
-            Daily Z-Report
+            Sales summary
           </button>
         </div>
       </div>
@@ -512,7 +540,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                   className="px-3 py-1.5 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                 >
                   <FileText className="w-3.5 h-3.5 text-indigo-600" />
-                  Load Prescription ({prescriptions.filter((rx) => rx.status === 'Pending').length})
+                  Load Prescription ({prescriptions.filter((rx) => Boolean(rx.verifiedBy) && rx.medications.some(m=>m.dispensedQty<m.quantity) && !['Cancelled','Dispensed','Fully Dispensed'].includes(rx.status)).length})
                 </button>
               </div>
 
@@ -522,7 +550,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                   <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
                     Customer / Patient Name
                   </label>
-                  <input
+                  <input aria-label="Customer / Patient Name"
                     type="text"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
@@ -533,7 +561,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                   <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
                     Contact Phone Number
                   </label>
-                  <input
+                  <input aria-label="Contact Phone Number"
                     type="text"
                     placeholder="+256 7..."
                     value={customerPhone}
@@ -567,11 +595,12 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
             <div className="flex items-center gap-2">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
-                <input
+                <input aria-label="Search brand, generic INN name, barcode, or category..."
                   type="text"
                   placeholder="Search brand, generic INN name, barcode, or category..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
+                  onKeyDown={e=>{if(e.key==='Enter'){const matches=drugs.filter(d=>d.barcode===searchTerm.trim());if(matches.length===1){e.preventDefault();addToCart(matches[0]);setSearchTerm('');}}}}
                   className="w-full pl-9 pr-3 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs focus:ring-2 focus:ring-emerald-500 outline-hidden text-slate-800 dark:text-slate-100"
                 />
               </div>
@@ -584,14 +613,19 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
               </button>
             </div>
 
+            <nav aria-label="Medicine result pages" className="zr-actions">
+              <button type="button" className="zr-button zr-button-secondary" disabled={catalogue.page === 0} onClick={() => setCataloguePageIndex(catalogue.page - 1)}>Previous medicines</button>
+              <span role="status">{filteredDrugs.length} matches. Page {catalogue.page + 1} of {catalogue.pages}</span>
+              <button type="button" className="zr-button zr-button-secondary" disabled={catalogue.page + 1 >= catalogue.pages} onClick={() => setCataloguePageIndex(catalogue.page + 1)}>Next medicines</button>
+            </nav>
             {/* Drug Cards Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[500px] overflow-y-auto pr-1">
-              {filteredDrugs.map((drug) => {
+              {catalogue.items.map((drug) => {
                 const batches = getAvailableBatchesForDrug(drug.id);
                 const nextExpBatch = batches[0];
 
                 return (
-                  <div
+                  <button type="button" aria-label={`Add ${drug.brandName} to basket`}
                     key={drug.id}
                     onClick={() => addToCart(drug)}
                     className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-emerald-500 dark:hover:border-emerald-500 bg-white dark:bg-slate-900/60 hover:bg-emerald-50/30 dark:hover:bg-emerald-950/20 transition-all cursor-pointer flex flex-col justify-between space-y-2 group shadow-2xs"
@@ -623,11 +657,11 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                       <span className="text-xs font-mono font-black text-slate-900 dark:text-slate-100">
                         {formatUGX(drug.sellingPrice)}
                       </span>
-                      <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full flex items-center gap-1 group-hover:bg-emerald-600 group-hover:text-white transition-colors">
+                      <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full flex items-center gap-1 group-hover:bg-emerald-700 group-hover:text-white transition-colors">
                         <Plus className="w-3 h-3" /> Add
                       </span>
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -743,7 +777,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                           </div>
                           <div>
                             <label className="text-slate-400 font-bold block mb-0.5">Line Discount (%):</label>
-                            <input
+                            <input aria-label="Discount percentage"
                               type="number"
                               min={0}
                               max={50}
@@ -756,7 +790,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
 
                         {/* Custom Dosage Sig Instructions */}
                         <div>
-                          <input
+                          <input aria-label="Dosage Sig e.g. Take 1 tablet twice daily..."
                             type="text"
                             placeholder="Dosage Sig e.g. Take 1 tablet twice daily..."
                             value={item.dosageInstructions || ''}
@@ -781,7 +815,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                     <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
                       Order Discount (%)
                     </label>
-                    <input
+                    <input aria-label="Order Discount (%)"
                       type="number"
                       min={0}
                       max={30}
@@ -794,7 +828,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                     <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
                       Discount Reason
                     </label>
-                    <input
+                    <input aria-label="Discount reason"
                       type="text"
                       placeholder="e.g. Senior Citizen / Staff"
                       value={discountReason}
@@ -815,9 +849,6 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                     { id: 'Cash', icon: DollarSign },
                     { id: 'Mobile Money', icon: Smartphone },
                     { id: 'Card', icon: CreditCard },
-                    { id: 'Credit', icon: Tag },
-                    { id: 'Insurance Scheme', icon: ShieldCheck },
-                    { id: 'Split', icon: Layers },
                   ].map((pm) => {
                     const Icon = pm.icon;
                     const isSelected = paymentMethod === pm.id;
@@ -833,7 +864,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                         }}
                         className={`p-2 rounded-xl font-bold flex items-center justify-center gap-1.5 border transition-all cursor-pointer text-[11px] ${
                           isSelected
-                            ? 'bg-emerald-600 text-white border-emerald-500 shadow-xs'
+                            ? 'bg-emerald-700 text-white border-emerald-500 shadow-xs'
                             : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
                         }`}
                       >
@@ -855,7 +886,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                         Change: {formatUGX(cashChange)}
                       </span>
                     </div>
-                    <input
+                    <input aria-label="Cash received (UGX)"
                       type="number"
                       step={1000}
                       value={cashTendered || ''}
@@ -878,72 +909,6 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                   </div>
                 )}
 
-                {paymentMethod === 'Mobile Money' && (
-                  <div className="p-2.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl space-y-2 text-xs">
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="text-[10px] font-bold text-amber-900 dark:text-amber-300 uppercase block">
-                          Provider
-                        </label>
-                        <select
-                          value={momoProvider}
-                          onChange={(e) => setMomoProvider(e.target.value as any)}
-                          className="w-full p-1.5 bg-white dark:bg-slate-900 border border-amber-300 rounded text-xs font-bold"
-                        >
-                          <option value="MTN MoMo">MTN MoMo Pay</option>
-                          <option value="Airtel Money">Airtel Money Pay</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="text-[10px] font-bold text-amber-900 dark:text-amber-300 uppercase block">
-                          Customer Phone
-                        </label>
-                        <input
-                          type="text"
-                          value={momoPhone || customerPhone}
-                          onChange={(e) => setMomoPhone(e.target.value)}
-                          placeholder="+256 7..."
-                          className="w-full p-1.5 bg-white dark:bg-slate-900 border border-amber-300 rounded text-xs"
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <label className="text-[10px] font-bold text-amber-900 dark:text-amber-300 uppercase block">
-                        MoMo Transaction Ref
-                      </label>
-                      <input
-                        type="text"
-                        value={momoRef}
-                        onChange={(e) => setMomoRef(e.target.value)}
-                        className="w-full p-1.5 bg-white dark:bg-slate-900 border border-amber-300 rounded font-mono text-xs font-bold"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {paymentMethod === 'Credit' && (
-                  <div className="p-2.5 bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 rounded-xl space-y-1.5 text-xs">
-                    <span className="font-bold text-purple-900 dark:text-purple-300 block">
-                      Patient Store Credit Account (Net 30)
-                    </span>
-                    <p className="text-[11px] text-purple-700 dark:text-purple-400">
-                      Approved limit for {customerName}: <strong>UGX 500,000</strong>
-                    </p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="text-[10px] font-bold text-purple-900 dark:text-purple-300 block">
-                          Payment Due Date
-                        </label>
-                        <input
-                          type="date"
-                          value={creditDueDate}
-                          onChange={(e) => setCreditDueDate(e.target.value)}
-                          className="w-full p-1.5 bg-white dark:bg-slate-900 border border-purple-300 rounded text-xs"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
               </div>
 
               {/* Total Billing Breakdown Summary */}
@@ -975,12 +940,18 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
               </div>
             </div>
 
+            {paymentMethod==='Cash'&&<p>Open your cash drawer in Financial Accounting before checkout.</p>}
+            {['Mobile Money','Card'].includes(paymentMethod)&&<PosPaymentPanel resetKey={completedReceipt?.id||'checkout'} quote={{items:cart.map(i=>({drugId:i.drugId,quantity:i.quantity,unitPrice:i.unitSellingPriceUgx})),discount:cart.reduce((n,i)=>n+i.discountAmountUgx,0)+orderDiscountAmount,prescriptionId:prescriptionId||null,expectedRevision:prescriptions.find(rx=>rx.id===prescriptionId)?.revision,customerName,customerPhone:customerPhone||undefined,paymentMethod}} onPayment={p=>{
+              setVerifiedPayment(p);setPaymentMethod(p.method as POSPaymentMethod);setCustomerName(p.quote.customerName||'');setCustomerPhone(p.quote.customerPhone||'');setPrescriptionId(p.quote.prescriptionId||undefined);
+              const gross=p.quote.items.reduce((n:number,i:any)=>n+i.quantity*i.unitPrice,0);setOrderDiscountPercent(gross?Number(p.quote.discount)*100/gross:0);
+              setCart(p.quote.items.map((i:any)=>{const d=drugs.find(d=>d.id===i.drugId);return {drugId:i.drugId,genericName:d?.genericName||'',brandName:d?.brandName||'Unavailable medicine',dosageForm:'',isPrescriptionOnly:!!d?.prescriptionRequired,quantity:i.quantity,availableStock:d?.stockQty||0,batchNumber:'',batchExpiryDate:'',shelfLocation:'',unitCostUgx:d?.costPrice||0,unitSellingPriceUgx:i.unitPrice,discountPercent:0,discountAmountUgx:0,taxRatePercent:0,taxAmountUgx:0,lineTotalUgx:i.unitPrice*i.quantity};}));
+            }}/>}
             {/* Checkout Action Button */}
             <div className="space-y-2">
               <button
                 onClick={handleCheckout}
-                disabled={cart.length === 0}
-                className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md cursor-pointer transition-all disabled:opacity-40"
+                disabled={cart.length === 0 || isSubmitting || (paymentMethod!=='Cash' && verifiedPayment?.status!=='verified')}
+                className="w-full py-3 rounded-xl bg-emerald-700 hover:bg-emerald-500 text-white font-extrabold text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md cursor-pointer transition-all disabled:opacity-40"
               >
                 <Printer className="w-4 h-4" />
                 <span>Complete Dispense &amp; Print Receipt</span>
@@ -1007,7 +978,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
             <div className="flex items-center gap-2">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-                <input
+                <input aria-label="Search receipt #, patient..."
                   type="text"
                   placeholder="Search receipt #, patient..."
                   value={txSearchQuery}
@@ -1103,9 +1074,9 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                     <td className="py-3 px-3 text-right">
                       <div className="flex items-center justify-end gap-1.5">
                         <button
-                          onClick={() => setCompletedReceipt(tx)}
+                          onClick={() => {if(!['completed','refunded','voided'].includes(tx.status)){setPersistenceError('Historical transaction requires reconciliation before issuing a receipt.');return;}setCompletedReceipt(tx);}}
                           className="px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-bold flex items-center gap-1 text-[11px] cursor-pointer shadow-2xs"
-                          title="View / Print Digital Receipt & Tax Invoice"
+                          title="View / Print Recorded Sales Receipt"
                         >
                           <Receipt className="w-3.5 h-3.5 text-emerald-600" />
                           <span>Receipt</span>
@@ -1147,18 +1118,18 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
           <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
             <div>
               <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600">
-                End-of-Day Balancing
+                Sales created on this UTC date
               </span>
               <h3 className="text-xl font-black text-slate-900 dark:text-slate-100 mt-0.5">
-                Daily Z-Report &amp; Drawer Balancing
-              </h3>
+                Sales register summary (UTC)
+              </h3><p>For counted cash, refund dates, and variances, use Financial Accounting. This register is not a drawer reconciliation.</p>
             </div>
             <button
               onClick={() => window.print()}
               className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
               <Printer className="w-4 h-4" />
-              <span>Print Z-Report</span>
+              <span>Print sales summary</span>
             </button>
           </div>
 
@@ -1191,7 +1162,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
 
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
             <span className="font-bold text-slate-900 dark:text-slate-100 block pb-1 border-b border-slate-200 dark:border-slate-700">
-              Channel Reconciliation Breakdown
+              Recorded sale channels
             </span>
             <div className="flex justify-between">
               <span>Cash Drawer Balance:</span>
@@ -1219,9 +1190,9 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
 
       {/* MODAL: Printable / Thermal Receipt */}
       {completedReceipt && (
-        <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+        <Dialog title="Recorded sale receipt" onClose={()=>setCompletedReceipt(null)}>
           <div className="bg-white dark:bg-slate-900 w-full max-w-sm rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-4 relative font-mono text-xs text-slate-900 dark:text-slate-100 max-h-[90vh] overflow-y-auto">
-            <button
+            <button aria-label="Close dialog"
               onClick={() => setCompletedReceipt(null)}
               className="absolute top-4 right-4 text-slate-400 hover:text-slate-700 cursor-pointer"
             >
@@ -1231,7 +1202,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
             {/* Receipt Header */}
             <div className="text-center border-b border-dashed border-slate-300 dark:border-slate-700 pb-3 space-y-1">
               <h3 className="font-black text-sm tracking-wider uppercase">ZENITHRX PHARMACY</h3>
-              <p className="text-[10px] text-slate-500">NDA Reg: NDA/RET/2026/0491</p>
+              <p className="text-[10px] font-bold">Status: {completedReceipt.status.toUpperCase()}</p>
               <p className="text-[10px] font-bold text-emerald-600">{completedReceipt.receiptNo}</p>
               <p className="text-[10px] text-slate-400">
                 {new Date(completedReceipt.createdAt).toLocaleString()}
@@ -1300,7 +1271,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                 <span>{formatUGX(completedReceipt.taxVatUgx)}</span>
               </div>
               <div className="flex justify-between font-black text-sm pt-2 border-t border-slate-200 dark:border-slate-700">
-                <span>NET TOTAL PAID:</span>
+                <span>{completedReceipt.status==='completed'?'NET TOTAL PAID:':'ORIGINAL SALE AMOUNT:'}</span>
                 <span className="text-emerald-600">{formatUGX(completedReceipt.patientPaidUgx)}</span>
               </div>
               {completedReceipt.cashChangeUgx !== undefined && completedReceipt.cashChangeUgx > 0 && (
@@ -1329,33 +1300,33 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
               <span>Print Thermal Slip</span>
             </button>
           </div>
-        </div>
+        </Dialog>
       )}
 
-      {/* MODAL: Void Transaction with Supervisor PIN */}
+      {/* MODAL: Void Transaction with verified supervisor authorization */}
       {voidTargetTx && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+        <Dialog title="Void transaction" onClose={()=>setVoidTargetTx(null)}>{persistenceError&&<p role="alert" className="zr-feedback zr-feedback--error">{persistenceError}</p>}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
               <h3 className="text-base font-black text-rose-600 flex items-center gap-2">
                 <Ban className="w-4 h-4" />
                 Void Transaction ({voidTargetTx.receiptNo})
               </h3>
-              <button onClick={() => setVoidTargetTx(null)} className="text-slate-400 cursor-pointer">
+              <button aria-label="Close dialog" onClick={() => setVoidTargetTx(null)} className="text-slate-400 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <form onSubmit={handleExecuteVoid} className="space-y-4 text-xs">
               <p className="text-slate-600 dark:text-slate-400">
-                Voiding this transaction will cancel the sale and <strong>automatically restore all batch inventory</strong> back to active stock.
+                Voiding requires supervisor authorization and recorded cash and goods return. Returned stock is <strong>quarantined</strong> until reviewed; it is not immediately available for sale.
               </p>
 
               <div>
                 <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
                   Reason for Void / Cancellation *
                 </label>
-                <textarea
+                <textarea aria-label="Reason for Void / Cancellation *"
                   required
                   rows={2}
                   value={voidReason}
@@ -1365,19 +1336,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                 />
               </div>
 
-              <div>
-                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Supervisor Authorization PIN *
-                </label>
-                <input
-                  required
-                  type="password"
-                  value={voidSupervisorCode}
-                  onChange={(e) => setVoidSupervisorCode(e.target.value)}
-                  placeholder="Enter supervisor PIN"
-                  className="w-full p-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-                />
-              </div>
+              <p>A verified owner or supervising pharmacist account is required. The server checks your current authorization.</p>
 
               <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button
@@ -1396,19 +1355,19 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
               </div>
             </form>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {/* MODAL: Refund / Return against Sale */}
       {refundTargetTx && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+        <Dialog title="Refund or return" onClose={()=>setRefundTargetTx(null)}>{persistenceError&&<p role="alert" className="zr-feedback zr-feedback--error">{persistenceError}</p>}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
               <h3 className="text-base font-black text-amber-600 flex items-center gap-2">
                 <RotateCcw className="w-4 h-4" />
                 Process Refund / Return ({refundTargetTx.receiptNo})
               </h3>
-              <button onClick={() => setRefundTargetTx(null)} className="text-slate-400 cursor-pointer">
+              <button aria-label="Close dialog" onClick={() => setRefundTargetTx(null)} className="text-slate-400 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1418,7 +1377,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                 <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
                   Refund Amount (UGX) *
                 </label>
-                <input
+                <input aria-label="Refund Amount (UGX) *"
                   required
                   type="number"
                   max={refundTargetTx.netTotalUgx}
@@ -1432,7 +1391,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                 <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
                   Stock Disposition Routing
                 </label>
-                <select
+                <select aria-label="Stock Disposition Routing"
                   value={refundDisposition}
                   onChange={(e) => setRefundDisposition(e.target.value as any)}
                   className="w-full p-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-bold"
@@ -1447,7 +1406,7 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                 <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
                   Refund Justification / Reason *
                 </label>
-                <textarea
+                <textarea aria-label="Refund Justification / Reason *"
                   required
                   rows={2}
                   value={refundReason}
@@ -1467,35 +1426,35 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer"
+                  className="px-5 py-2 rounded-xl bg-amber-800 hover:bg-amber-700 text-white font-bold cursor-pointer"
                 >
                   Execute Refund
                 </button>
               </div>
             </form>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {/* MODAL: Load Pending Prescription */}
       {showRxModal && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+        <Dialog title="Load verified prescription" onClose={()=>setShowRxModal(false)}>
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl w-full max-w-lg p-6 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
               <h3 className="font-bold text-base flex items-center gap-2 text-slate-900 dark:text-slate-100">
                 <FileText className="w-5 h-5 text-indigo-500" />
                 Load Verified Prescription
               </h3>
-              <button onClick={() => setShowRxModal(false)} className="text-slate-400 cursor-pointer">
+              <button aria-label="Close dialog" onClick={() => setShowRxModal(false)} className="text-slate-400 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
             <div className="space-y-2 max-h-80 overflow-y-auto">
-              {prescriptions.filter((rx) => rx.status === 'Pending').length === 0 ? (
+              {prescriptions.filter((rx) => Boolean(rx.verifiedBy) && rx.medications.some(m=>m.dispensedQty<m.quantity) && !['Cancelled','Dispensed','Fully Dispensed'].includes(rx.status)).length === 0 ? (
                 <p className="text-center text-slate-400 text-xs py-8">No pending prescriptions found.</p>
               ) : (
                 prescriptions
-                  .filter((rx) => rx.status === 'Pending')
+                  .filter((rx) => Boolean(rx.verifiedBy) && rx.medications.some(m=>m.dispensedQty<m.quantity) && !['Cancelled','Dispensed','Fully Dispensed'].includes(rx.status))
                   .map((rx) => (
                     <button
                       key={rx.id}
@@ -1535,39 +1494,10 @@ export const PointOfSale: React.FC<PointOfSaleProps> = ({
               )}
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
 
-      {/* Multi-Channel Split Modal */}
-      {isOrchestratorOpen && (
-        <PaymentOrchestratorModal
-          totalAmountUgx={patientPayableAmount}
-          taxAmountUgx={totalVat}
-          customerName={customerName}
-          customerPhone={customerPhone || '+256 772 000000'}
-          onSuccess={(intent: PaymentIntent) => {
-            const tx = processPOSSalesTransaction({
-              saleType,
-              customerType,
-              customerName,
-              customerPhone,
-              pharmacistName: currentCashierName,
-              items: cart,
-              paymentMethod: 'Split',
-              paymentSplits: intent.splits.map((s) => ({
-                method: s.method,
-                amountUgx: s.amountUgx,
-                reference: s.providerReference,
-              })),
-            });
-            setPosTransactions(getAllPOSTransactions());
-            setCompletedReceipt(tx);
-            setCart([]);
-            setIsOrchestratorOpen(false);
-          }}
-          onClose={() => setIsOrchestratorOpen(false)}
-        />
-      )}
+
 
       {/* Electronic Digital Receipt / Tax Invoice Modal */}
       {completedReceipt && activeDigitalReceipt && (

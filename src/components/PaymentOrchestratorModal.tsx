@@ -160,37 +160,8 @@ export const PaymentOrchestratorModal: React.FC<PaymentOrchestratorModalProps> =
       return;
     }
 
-    const createdIntent = result.paymentIntent;
-
-    // Check if there are telecom mobile money splits requiring USSD prompt
-    const momoSplit = createdIntent.splits.find((s) => s.method === 'MTN_MOMO' || s.method === 'AIRTEL_MONEY');
-
-    if (momoSplit) {
-      setUssdPromptActive(momoSplit.method === 'MTN_MOMO' ? 'MTN MoMo (*165# Push)' : 'Airtel Money (*185# Push)');
-      setStatusMessage(`USSD payment authorization prompt pushed to ${momoSplit.customerIdentifier || customerPhone}...`);
-
-      setTimeout(async () => {
-        const mockTxId = `TX-${momoSplit.method === 'MTN_MOMO' ? 'MTN' : 'AIR'}-${Math.floor(10000000 + Math.random() * 90000000)}`;
-        await processPaymentWebhookConfirmation(
-          createdIntent.id,
-          momoSplit.id,
-          mockTxId,
-          'hmac_sha256_mock_sig_991823'
-        );
-        setUssdPromptActive(null);
-        setStatusMessage('Mobile Money PIN approved! Webhook verified with provider.');
-
-        setTimeout(() => {
-          setProcessing(false);
-          onSuccess(createdIntent);
-        }, 800);
-      }, 2000);
-    } else {
-      setTimeout(() => {
-        setProcessing(false);
-        onSuccess(createdIntent);
-      }, 600);
-    }
+    setProcessing(false);
+    setError('Provider settlement is not available. No sale has been completed.');
   };
 
   return (

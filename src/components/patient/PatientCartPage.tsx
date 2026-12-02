@@ -22,10 +22,11 @@ import {
 } from 'lucide-react';
 import { MasterMedicineItem } from '../../services/medicineSafetyService';
 import { PatientProfile } from '../../services/patientAuthService';
-import { DeliveryOrder, createDeliveryOrder } from '../../services/deliveryLogisticsService';
+import { DeliveryOrder, placePatientOrder } from '../../services/deliveryLogisticsService';
 import { formatUGX } from '../../services/formatters';
 
 export interface CartItem {
+  pharmacyId?: string;
   id: string;
   drug: MasterMedicineItem;
   quantity: number;
@@ -56,6 +57,7 @@ export const PatientCartPage: React.FC<PatientCartPageProps> = ({
   onNavigateTab,
   onCheckoutSuccess,
 }) => {
+  const [checkoutError,setCheckoutError]=useState('');
   const [currentStep, setCurrentStep] = useState<'cart' | 'checkout' | 'confirmed'>('cart');
   const [momoProvider, setMomoProvider] = useState<'MTN' | 'Airtel'>('MTN');
   const [momoPhone, setMomoPhone] = useState(patientUser?.phone || '+256 774 607782');
@@ -153,80 +155,17 @@ export const PatientCartPage: React.FC<PatientCartPageProps> = ({
   };
 
   // Process MoMo Checkout
-  const handleProcessCheckout = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (cartItems.length === 0) return;
-
-    setIsProcessingPayment(true);
-    setStkPromptCountdown(5);
-
-    const formattedPhone = momoPhone.startsWith('+256')
-      ? momoPhone
-      : `+256 ${momoPhone.replace(/^0/, '').replace(/\s+/g, '')}`;
-
-    const primaryPharmacy = cartItems[0]?.pharmacyName || 'Kampala City Pharmacy';
-    const requiresColdChain = cartItems.some((i) =>
-      i.drug.storageRequirement?.toLowerCase().includes('cold') ||
-      i.drug.storageRequirement?.toLowerCase().includes('refrigerat') ||
-      i.drug.brandName.toLowerCase().includes('insulin')
-    );
-
-    const newOrder = createDeliveryOrder({
-      tenantId: 'client-001',
-      pharmacyName: primaryPharmacy,
-      patientName: patientUser?.fullName || 'ZenithRx Verified Patient',
-      patientPhone: formattedPhone,
-      deliveryAddress: deliveryAddress,
-      deliveryDistrict: patientUser?.district || 'Kampala',
-      itemsSummary: cartItems.map((i) => `${i.quantity}x ${i.drug.brandName}`).join(', '),
-      totalOrderAmountUgx: grandTotalUgx,
-      deliveryFeeUgx: deliveryFeeUgx,
-      paymentMethod: `${momoProvider} Mobile Money`,
-      paymentStatus: 'Paid Online',
-      status: 'Out for Delivery',
-      isColdChainRequired: requiresColdChain,
-      assignedCourierName: 'Moses Kaggwa (ZenithRx Rider #12)',
-      assignedCourierPhone: '+256 701 445566',
-      courierVehiclePlate: 'UDL 892K (Bajaj Boxer)',
-      estimatedDeliveryTime: new Date(Date.now() + 25 * 60000).toISOString(),
-      patientCoordinates: { lat: 0.3255, lng: 32.5788 },
-      coldChainLogs: requiresColdChain
-        ? [
-            {
-              timestamp: new Date().toISOString(),
-              temperatureCelsius: 4.5,
-              isWithinSafeRange: true,
-              recordedByDeviceId: 'IOT-COOLBOX-12',
-            },
-          ]
-        : undefined,
-    });
-
-    // Countdown simulation
-    let count = 5;
-    const interval = setInterval(() => {
-      count -= 1;
-      setStkPromptCountdown(count);
-      if (count <= 0) {
-        clearInterval(interval);
-      }
-    }, 500);
-
-    setTimeout(() => {
-      setIsProcessingPayment(false);
-      setStkPromptCountdown(null);
-      setConfirmedOrder(newOrder);
-      setCurrentStep('confirmed');
-      onCheckoutSuccess(newOrder);
-      onClearCart();
-    }, 2800);
-  };
+  const handleProcessCheckout = async (e: React.FormEvent) => {e.preventDefault();if(isProcessingPayment||cartItems.length===0)return;setIsProcessingPayment(true);setCheckoutError('');
+ try {const order=await placePatientOrder(cartItems,deliveryAddress,momoProvider==='MTN'?'MTN_MOMO':'AIRTEL_MONEY');setConfirmedOrder(order);setCurrentStep('confirmed');onCheckoutSuccess(order);onClearCart();}
+ catch(error){setCheckoutError(error instanceof Error?error.message:'Order could not be confirmed.');}finally{setIsProcessingPayment(false);}
+ };
 
   return (
     <div
       className="font-sans w-full max-w-[1600px] mx-auto px-1 sm:px-2 pb-36 animate-in fade-in duration-200"
       style={{ display: 'flex', flexDirection: 'column', gap: '0.8cm' }}
     >
+      {checkoutError && <p role="alert" className="text-red-700">{checkoutError}</p>}
       {/* ── 1. Top Navigation Bar (Spacious Standalone Row) ── */}
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <button
@@ -363,7 +302,7 @@ export const PatientCartPage: React.FC<PatientCartPageProps> = ({
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-[10px] font-black uppercase tracking-wider opacity-80">Step 3</p>
-              <p className="text-sm font-black truncate">3. Rider Dispatch</p>
+              <p className="text-sm font-black truncate">3. Order Request</p>
               <p className="text-[11px] opacity-75 truncate">Live GPS &amp; OTP Handoff</p>
             </div>
           </div>
@@ -1043,13 +982,13 @@ export const PatientCartPage: React.FC<PatientCartPageProps> = ({
 
             <div className="space-y-2.5">
               <span className="px-4 py-1 rounded-full text-xs font-black bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 inline-block">
-                Payment Authorized &amp; Verified
+                Order Request Saved
               </span>
               <h2 className="text-2xl sm:text-3xl lg:text-4xl font-black text-slate-900 dark:text-white tracking-tight">
                 Order #{confirmedOrder.orderNumber} Confirmed!
               </h2>
               <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-lg mx-auto leading-relaxed">
-                Payment of <strong className="text-slate-900 dark:text-white">{formatUGX(confirmedOrder.totalOrderAmountUgx)}</strong> via {confirmedOrder.paymentMethod} has been received. Our licensed pharmacist is packing your items for immediate dispatch.
+                Payment of <strong className="text-slate-900 dark:text-white">{formatUGX(confirmedOrder.totalOrderAmountUgx)}</strong> via {confirmedOrder.paymentMethod} is pending. The pharmacy must review your order before payment confirmation or dispatch.
               </p>
             </div>
 
@@ -1060,7 +999,7 @@ export const PatientCartPage: React.FC<PatientCartPageProps> = ({
                   Delivery Security Code (OTP)
                 </span>
                 <p className="text-xs text-emerald-700 dark:text-emerald-400">
-                  Provide this 4-digit code to rider <strong>{confirmedOrder.assignedCourierName}</strong> to receive package.
+                  A courier and delivery code have not been assigned.
                 </p>
               </div>
 
@@ -1075,8 +1014,8 @@ export const PatientCartPage: React.FC<PatientCartPageProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-left">
               <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800">
                 <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">Assigned Rider</span>
-                <p className="text-sm font-black text-slate-900 dark:text-white mt-1.5">{confirmedOrder.assignedCourierName}</p>
-                <p className="text-xs text-slate-500 mt-0.5">{confirmedOrder.courierVehiclePlate || 'Express Courier'}</p>
+                <p className="text-sm font-black text-slate-900 dark:text-white mt-1.5">{confirmedOrder.assignedCourierName || 'Not assigned'}</p>
+                <p className="text-xs text-slate-500 mt-0.5">{confirmedOrder.courierVehiclePlate || 'Pending dispatch'}</p>
               </div>
 
               <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800">

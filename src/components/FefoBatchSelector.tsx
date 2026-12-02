@@ -49,6 +49,9 @@ export const FefoBatchSelector: React.FC<FefoBatchSelectorProps> = ({
   const [pendingOverrideBatch, setPendingOverrideBatch] = useState<ActiveDrugBatch | null>(null);
   const [overrideReason, setOverrideReason] = useState('Customer explicitly requested longer shelf-life');
   const [customOverrideNotes, setCustomOverrideNotes] = useState('');
+  const [loaded,setLoaded]=useState(0);
+  const [loadError,setLoadError]=useState('');
+  useEffect(()=>{let active=true;setLoadError('');fefoDispensingService.loadBatches(drugId).then(()=>{if(active)setLoaded(n=>n+1);}).catch(e=>{if(active){setLoadError(e.message);setLoaded(n=>n+1);}});return()=>{active=false;};},[drugId]);
 
   // Compute recommendation
   const fefoData = useMemo(() => {
@@ -58,19 +61,20 @@ export const FefoBatchSelector: React.FC<FefoBatchSelectorProps> = ({
       treatmentDurationDays,
       drugName
     );
-  }, [drugId, requestedQuantity, treatmentDurationDays, drugName]);
+  }, [drugId, requestedQuantity, treatmentDurationDays, drugName, loaded]);
 
   const recommendedBatch = fefoData.recommendedBatch;
 
   // Auto-select recommended batch if nothing selected or current selection is invalid
   useEffect(() => {
-    if (recommendedBatch && (!selectedBatchNumber || selectedBatchNumber === 'auto')) {
+    if (recommendedBatch && selectedBatchNumber !== recommendedBatch.batchNumber) {
       onSelectBatch(recommendedBatch);
     }
   }, [recommendedBatch, selectedBatchNumber, onSelectBatch]);
 
   const handleBatchClick = (batch: ActiveDrugBatch) => {
     if (batch.status !== 'available' || batch.quantityAvailable === 0) return;
+    if(batch.id!==recommendedBatch?.id){setLoadError('FEFO allocation is mandatory. Use the recommended batch; checkout will split quantities across eligible batches when necessary.');return;}
 
     // Check if this selection is out-of-sequence
     const violationCheck = fefoDispensingService.checkFefoSequenceViolation(
@@ -98,6 +102,8 @@ export const FefoBatchSelector: React.FC<FefoBatchSelectorProps> = ({
 
   return (
     <div className={`space-y-3 ${className}`}>
+      {loadError&&<p role="alert" className="p-3 bg-red-50 text-red-900">{loadError}</p>}
+      <p className="text-sm">Allocation is confirmed by the database at checkout. Refresh if another operator changes stock.</p>
       
       {/* ─── Top FEFO Active Recommendation Assistant Banner ─────────────────── */}
       {recommendedBatch && (

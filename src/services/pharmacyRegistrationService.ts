@@ -4,7 +4,6 @@
  * NDA license verification, lead pharmacist credentials, and administrator approval workflows.
  */
 
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { TierName, ClientSubscription } from '../types';
 import { logAuditEvent } from '../repositories/auditRepository';
 
@@ -202,28 +201,15 @@ export const pharmacyRegistrationService = {
    */
   async registerPharmacy(input: PharmacyRegistrationInput): Promise<CertifiedPharmacyEntity> {
     const all = getStoredCertifiedPharmacies();
-    let newId = `pharm-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`;
-
-    // Persist to the database via the server. Duplicate licence/email is a hard error;
-    // an unreachable server falls back to local-only so registration is never lost.
-    try {
-      const resp = await fetch('/api/pharmacies/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(input),
-      });
-      const body = await resp.json().catch(() => ({}));
-      if (resp.ok && body?.id) {
-        newId = body.id;
-      } else if (resp.status === 409 || resp.status === 400) {
-        throw new Error(body?.error || 'Registration was rejected.');
-      } else {
-        console.warn('[pharmacyRegistrationService] Server persist failed:', body?.error || resp.status);
-      }
-    } catch (err: any) {
-      if (/already registered|required|rejected/i.test(err?.message || '')) throw err;
-      console.warn('[pharmacyRegistrationService] Server unreachable, saved locally only:', err);
-    }
+    // Registration must exist in authoritative storage before an identity account is created.
+    const resp = await fetch('/api/pharmacies/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok || !body?.id) throw new Error(body?.error || 'Registration could not be saved. Please try again.');
+    const newId = body.id as string;
 
     const newEntity: CertifiedPharmacyEntity = {
       id: newId,
@@ -284,6 +270,14 @@ export const pharmacyRegistrationService = {
     const target = all.find((p) => p.id === pharmacyId);
     if (!target) return { success: false };
 
+    const response=await fetch(`/api/pharmacies/${encodeURIComponent(pharmacyId)}/approve`,{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({notes:notes || 'Approved after verified identity and regulatory review.'}),
+    });
+    const body=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(body?.error || 'Pharmacy approval could not be committed.');
+
     target.approvalStatus = 'Approved';
     target.ndaVerified = true;
     target.ndaVerificationDate = new Date().toISOString();
@@ -291,20 +285,6 @@ export const pharmacyRegistrationService = {
     target.adminReviewNotes = notes || 'Approved and certified by Platform System Administrator.';
 
     saveStoredCertifiedPharmacies(all);
-
-    // Sync with Supabase if configured
-    if (isSupabaseConfigured && supabase) {
-      try {
-        await (supabase.from('tenants') as any)
-          .update({
-            nda_verified: true,
-            billing_status: 'active',
-          })
-          .eq('id', pharmacyId);
-      } catch (err) {
-        console.warn('[pharmacyRegistrationService] Supabase approve update note:', err);
-      }
-    }
 
     void logAuditEvent({
       tenantId: pharmacyId,

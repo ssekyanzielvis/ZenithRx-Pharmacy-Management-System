@@ -1,3 +1,4 @@
+import { requireTenant, commitOperation } from '../services/durableOperations';
 /**
  * insuranceRepository.ts — ZenithRx Insurance Provider Repository
  * Clean Architecture: Infrastructure Layer
@@ -23,9 +24,7 @@ function dbToDomain(row: DbInsuranceProvider): InsuranceProvider {
 }
 
 export async function getAllInsuranceProviders(tenantId: string): Promise<InsuranceProvider[]> {
-  if (!isSupabaseConfigured || !supabase) {
-    return INITIAL_INSURANCE_PROVIDERS;
-  }
+  if (!isSupabaseConfigured || !supabase) throw new Error('Database unavailable; operation was not committed.');
   const { data, error } = await supabase
     .from('insurance_providers')
     .select('*')
@@ -40,7 +39,7 @@ export async function updateClaimStats(
   id: string,
   amountToAdd: number
 ): Promise<void> {
-  if (!isSupabaseConfigured || !supabase) return;
+  if (!isSupabaseConfigured || !supabase) throw new Error('Database unavailable; operation was not committed.');
   const { error } = await (supabase.rpc as any)('increment_insurance_claim', {
     p_provider_id:  id,
     p_claim_amount: amountToAdd,

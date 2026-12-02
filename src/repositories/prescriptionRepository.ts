@@ -1,3 +1,4 @@
+import { commitIntent, commitOperation } from '../services/durableOperations';
 /**
  * prescriptionRepository.ts — ZenithRx Prescription Repository
  * Prescription queue CRUD, status lifecycle, and item management.
@@ -7,14 +8,24 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { Prescription } from '../types';
 import { DbPrescription, DbPrescriptionItem } from '../lib/database.types';
-import { INITIAL_PRESCRIPTIONS } from '../data/mockData';
 
 // ─── Mapper ───────────────────────────────────────────────────────────────────
 
-function dbToDomain(
+export function dbToDomain(
   row: DbPrescription & { prescription_items?: DbPrescriptionItem[] }
 ): Prescription {
   return {
+    ...(row as any).metadata,
+    revision:(row as any).revision,
+    customerId:(row as any).customer_id ?? undefined,
+    reviewedProfileRevision:(row as any).reviewed_profile_revision ?? undefined,
+    clinicalEvents:(row as any).clinical_events ?? [],
+    clinicalInterventions:(row as any).clinical_interventions ?? [],
+    partialDispensingHistory:[],
+    amendmentHistory:[],
+    verifiedByPsu:undefined,
+    verifiedAt:(row as any).verified_at,
+    verifiedBy:(row as any).verified_by,
     id:            row.id,
     rxNumber:      row.rx_number,
     patientName:   row.patient_name,
@@ -25,8 +36,10 @@ function dbToDomain(
     doctorLicence: row.doctor_licence,
     hospitalName:  row.hospital_name,
     date:          row.date,
-    status:        mapStatus(row.status),
+    status:        row.status==='pending' && (row as any).verified_by ? 'Verified / Approved' : mapStatus(row.status),
     medications:   (row.prescription_items ?? []).map(item => ({
+      ...((row.metadata as any)?.medications||[]).find((m:any)=>m.drugId===item.drug_id),
+      id:           item.id,
       drugId:       item.drug_id ?? '',
       drugName:     item.drug_name,
       dosage:       item.dosage,
@@ -35,6 +48,7 @@ function dbToDomain(
       quantity:     item.quantity,
       unitPrice:    Number(item.unit_price),
       dispensedQty: item.dispensed_qty,
+      remainingQty: item.quantity-item.dispensed_qty,
       status:       (item.status === 'dispensed' ? 'Dispensed' : 'Pending') as 'Pending' | 'Dispensed',
     })),
     totalCost:   Number(row.total_cost),
@@ -63,12 +77,10 @@ function domainStatusToDb(s: Prescription['status']): string {
 // ─── Repository ───────────────────────────────────────────────────────────────
 
 export async function getAllPrescriptions(tenantId: string): Promise<Prescription[]> {
-  if (!isSupabaseConfigured || !supabase) {
-    return INITIAL_PRESCRIPTIONS;
-  }
+  if (!isSupabaseConfigured || !supabase) throw new Error('Database unavailable; operation was not committed.');
   const { data, error } = await supabase
     .from('prescriptions')
-    .select('*, prescription_items(*)')
+    .select('*, prescription_items(*), clinical_events(*), clinical_interventions(*)')
     .eq('tenant_id', tenantId)
     .order('created_at', { ascending: false });
 
@@ -77,12 +89,10 @@ export async function getAllPrescriptions(tenantId: string): Promise<Prescriptio
 }
 
 export async function getPendingPrescriptions(tenantId: string): Promise<Prescription[]> {
-  if (!isSupabaseConfigured || !supabase) {
-    return INITIAL_PRESCRIPTIONS.filter(rx => rx.status === 'Pending');
-  }
+  if (!isSupabaseConfigured || !supabase) throw new Error('Database unavailable; operation was not committed.');
   const { data, error } = await supabase
     .from('prescriptions')
-    .select('*, prescription_items(*)')
+    .select('*, prescription_items(*), clinical_events(*), clinical_interventions(*)')
     .eq('tenant_id', tenantId)
     .eq('status', 'pending')
     .order('date', { ascending: true });
@@ -91,70 +101,7 @@ export async function getPendingPrescriptions(tenantId: string): Promise<Prescri
   return (data ?? []).map(row => dbToDomain(row as any));
 }
 
-export async function createPrescription(
-  rx: Omit<Prescription, 'id'>,
-  tenantId: string,
-  createdBy: string
-): Promise<Prescription> {
-  if (!isSupabaseConfigured || !supabase) throw new Error('Supabase not configured');
-
-  const { data: inserted, error } = await (supabase
-    .from('prescriptions') as any)
-    .insert({
-      tenant_id:      tenantId,
-      rx_number:      rx.rxNumber,
-      patient_name:   rx.patientName,
-      patient_age:    rx.patientAge,
-      patient_gender: rx.patientGender ? rx.patientGender.toLowerCase() : null,
-      patient_phone:  rx.patientPhone,
-      doctor_name:    rx.doctorName,
-      doctor_licence: rx.doctorLicence,
-      hospital_name:  rx.hospitalName,
-      date:           rx.date,
-      status:         domainStatusToDb(rx.status),
-      total_cost:     rx.totalCost,
-      notes:          rx.notes || null,
-      created_by:     createdBy,
-    })
-    .select()
-    .single();
-
-  if (error) throw new Error(`[prescriptionRepository.create] ${error.message}`);
-  if (!inserted?.id) throw new Error('Failed to create prescription header');
-
-  // Insert medication items
-  if (rx.medications.length > 0) {
-    const items = rx.medications.map(med => ({
-      prescription_id: inserted.id,
-      tenant_id:       tenantId,
-      drug_id:         med.drugId || null,
-      drug_name:       med.drugName,
-      dosage:          med.dosage,
-      frequency:       med.frequency,
-      duration:        med.duration,
-      quantity:        med.quantity,
-      unit_price:      med.unitPrice,
-      dispensed_qty:   0,
-      status:          med.status ? med.status.toLowerCase() : 'pending',
-    }));
-    const { error: itemErr } = await (supabase.from('prescription_items') as any).insert(items);
-    if (itemErr) throw new Error(`[prescriptionRepository.createItems] ${itemErr.message}`);
-  }
-
-  const all = await getAllPrescriptions(tenantId);
-  return all.find(p => p.id === inserted.id) ?? dbToDomain(inserted as any);
+export async function createPrescription(rx:Omit<Prescription,'id'>,tenantId:string,_createdBy:string,operationId?:string):Promise<Prescription> {
+ const result=operationId?await commitOperation('prescription_create',rx as any,operationId,tenantId):await commitIntent('prescription_create',rx as any,tenantId);return dbToDomain(result.prescription);
 }
-
-export async function updatePrescriptionStatus(
-  id: string,
-  status: Prescription['status']
-): Promise<void> {
-  if (!isSupabaseConfigured || !supabase) {
-    return;
-  }
-  const { error } = await (supabase
-    .from('prescriptions') as any)
-    .update({ status: domainStatusToDb(status) })
-    .eq('id', id);
-  if (error) throw new Error(`[prescriptionRepository.updateStatus] ${error.message}`);
-}
+export async function updatePrescriptionStatus(_id:string,_status:Prescription['status']):Promise<void> {throw new Error('Use a verified prescription lifecycle operation.');}
