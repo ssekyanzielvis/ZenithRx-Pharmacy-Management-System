@@ -10,12 +10,12 @@ for(const width of [390,768,1440])test(`patient welcome entry paths and accessib
  const scan=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa','wcag22aa']).analyze();expect(scan.violations).toEqual([]);
  await page.screenshot({path:`.data/phase8/patient-welcome-${width}.png`,fullPage:true});
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
- await expect(page.getByLabel('Phone or email',{exact:true})).toBeVisible();
- await page.getByRole('button',{name:'Back to welcome page'}).click();
+ await expect(page.getByLabel('Phone number or email',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Back to patient home'}).click();
  await page.getByRole('button',{name:'Create an account',exact:true}).click();
  await expect(page.getByLabel('Full name',{exact:true})).toBeVisible();
- await page.getByRole('button',{name:'Back to welcome page'}).click();
+ await page.getByRole('button',{name:'Back to patient home'}).click();
  await page.getByRole('button',{name:'Find a medicine',exact:true}).click();
- await expect(page.getByRole('heading',{name:'Medicine availability',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Find medicines near you',exact:true})).toBeVisible();
  await expect(page.getByText('Synthetic unavailable catalogue',{exact:true})).toBeVisible();
 });

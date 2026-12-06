@@ -31,10 +31,12 @@ test('patient back restores tabs and registration mode without losing search inp
  await expect(page.getByLabel('Medicine name or barcode')).toHaveValue('synthetic search');
  await page.goBack();await expect(page.getByRole('heading',{level:1})).toContainText('Less searching.');
  await page.getByRole('button',{name:'Create an account',exact:true}).click();
- await page.getByRole('button',{name:'Request account recovery',exact:true}).click();
- await page.getByRole('button',{name:'Back to previous page',exact:true}).click();
+ await expect(page.getByLabel('Full name',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Return to sign in',exact:true}).click();
+ await expect(page.getByLabel('Phone number or email',{exact:true})).toBeVisible();
+ await page.goBack();
  await expect(page.getByLabel('Full name',{exact:true})).toBeVisible();
  await page.reload();await expect(page.getByLabel('Full name',{exact:true})).toBeVisible();
- await page.getByRole('button',{name:'Back to previous page',exact:true}).click();
+ await page.getByRole('button',{name:'Back to patient home',exact:true}).click();
  await expect(page.getByRole('heading',{level:1})).toContainText('Less searching.');
 });
