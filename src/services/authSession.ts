@@ -8,6 +8,11 @@
  */
 export type SessionRole = 'patient' | 'staff' | 'quantum_admin' | 'platform_admin';
 
+const API_BASE = String((import.meta as any).env?.VITE_API_BASE ?? '').replace(/\/+$/, '');
+export function apiUrl(path: string): string {
+  return /^https?:\/\//i.test(path) || !API_BASE ? path : `${API_BASE}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
 const TOKEN_KEY = 'zenithrx__auth_token'; // `zenithrx__` prefix → never synced to the hub
 let verifiedSession: {sub:string;role:SessionRole;exp:number;token:string} | null = null;
 const ROLE_KEY = 'zenithrx__auth_role';
@@ -65,7 +70,7 @@ export function getAuthRole(): SessionRole | null {
 export async function validateAuthSession() {
   const token=getAuthToken(); if(!token)return null;
   try {
-    const res=await fetch('/api/auth/me',{headers:{Authorization:'Bearer '+token},cache:'no-store'});
+    const res=await fetch(apiUrl('/api/auth/me'),{headers:{Authorization:'Bearer '+token},cache:'no-store'});
     const data=await res.json();
     if(getAuthToken()!==token)return null;
     if(!res.ok || !data.claims || !['staff','patient','quantum_admin','platform_admin'].includes(data.claims.role)) {clearAuthToken();return null;}
@@ -86,13 +91,17 @@ export function installAuthFetch() {
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     try {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      const isApi = url.startsWith('/api/') || url.startsWith(`${location.origin}/api/`);
+      const isRelativeApi = url.startsWith('/api/');
+      const isAbsoluteApi = url.startsWith(`${location.origin}/api/`) || (API_BASE && url.startsWith(`${API_BASE}/api/`));
+      const isApi = isRelativeApi || isAbsoluteApi;
+      const resolvedUrl = isRelativeApi ? apiUrl(url) : url;
       const token = getAuthToken();
-      if (isApi && token) {
+      if (isApi) {
         const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
-        if (!headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`);
-        return nativeFetch(input, { ...init, headers }).then((res) => {
-          if (res.status === 401 && !url.includes('/api/auth/')) clearAuthToken(); // expired/revoked
+        if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`);
+        const resolvedInput = resolvedUrl !== url ? resolvedUrl : input;
+        return nativeFetch(resolvedInput, { ...init, headers }).then((res) => {
+          if (res.status === 401 && !url.includes('/api/auth/')) clearAuthToken();
           return res;
         });
       }
@@ -105,7 +114,7 @@ export function installAuthFetch() {
 
 export async function postJson<T = any>(url: string, body: unknown): Promise<{ ok: boolean; status: number; data: T }> {
   try {
-    const res = await fetch(url, {
+    const res = await fetch(apiUrl(url), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(body),
