@@ -19,11 +19,27 @@ createRoot(document.getElementById('root')!).render(
 );
 
 // Register PWA service worker safely in production
+// Keep the pharmacy PWA separate from the patient PWA.
+// Legacy /sw.js registrations may exist after a previous deployment.
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch((err) => {
-      console.warn('PWA Service Worker registration failed:', err);
-    });
+  window.addEventListener('load', async () => {
+    try {
+      const registrations = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(registrations
+        .filter((registration) => registration.active?.scriptURL.endsWith('/sw.js'))
+        .map((registration) => registration.unregister()));
+
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys
+          .filter((key) => key.startsWith('zenithrx-patient-') || key.startsWith('zenithrx-static-'))
+          .map((key) => caches.delete(key)));
+      }
+
+      await navigator.serviceWorker.register('/pharmacy-sw.js', { scope: '/' });
+    } catch (err) {
+      console.warn('PMS PWA Service Worker registration failed:', err);
+    }
   });
 }
 
