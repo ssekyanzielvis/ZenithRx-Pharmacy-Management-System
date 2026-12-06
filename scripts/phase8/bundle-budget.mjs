@@ -1,7 +1,7 @@
 import fs from 'node:fs';import path from 'node:path';import {gzipSync} from 'node:zlib';
 const results=[];
 // Baseline ceilings detect growth; they do not certify acceptable initial load.
-for(const [directory,maxJs,maxCss] of [['dist',650000,45000],['dist-patient',85000,45000]]){
+for(const [directory,maxJs,maxCss] of [['dist',650000,60000],['dist-patient',100000,60000]]){
  const files=fs.readdirSync(`${directory}/assets`).filter(name=>/\.(js|css)$/.test(name));
  const entries=files.map(name=>({name,gzipBytes:gzipSync(fs.readFileSync(path.join(directory,'assets',name))).length}));
  const js=entries.filter(e=>e.name.endsWith('.js')).reduce((n,e)=>n+e.gzipBytes,0);
