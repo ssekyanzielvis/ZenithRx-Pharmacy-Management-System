@@ -10,3 +10,4 @@ coverage/
 *.log
 .env*
 !.env.example
+node_modules_old*/
