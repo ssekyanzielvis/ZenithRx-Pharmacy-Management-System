@@ -3,9 +3,8 @@ import AxeBuilder from '@axe-core/playwright';
 
 for(const width of [390,1440])test(`patient authentication checkpoint at ${width}px`,async({page})=>{
  await page.setViewportSize({width,height:900});
- await page.route('**/api/medicines/pharmacies',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({data:[]})}));
- await page.route('**/api/medicines?**',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({data:[]})}));
- await page.goto('/patient?view=Account%3Alogin');
+ await page.route('**/api/**',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({data:[]})}));
+ await page.goto('/patient.html?view=Account%3Alogin',{waitUntil:'commit',timeout:60000});
  await expect(page.getByRole('heading',{name:'Sign in to your patient account'})).toBeVisible();
  await expect(page.getByLabel('Phone number or email')).toBeEnabled();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);

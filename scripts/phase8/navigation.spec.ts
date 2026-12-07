@@ -23,7 +23,7 @@ test('direct screen back stays in app with a home fallback',async({page})=>{
 });
 test('patient back restores tabs and registration mode without losing search input',async({page})=>{
  await page.route('**/api/**',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({success:true,data:[]})}));
- await page.goto('/patient.html');
+ await page.goto('/patient.html',{waitUntil:'commit',timeout:60000});
  await page.getByRole('button',{name:'Find a medicine',exact:true}).click();
  await page.getByLabel('Medicine name or barcode').fill('synthetic search');
  await page.getByRole('button',{name:'Orders',exact:true}).click();

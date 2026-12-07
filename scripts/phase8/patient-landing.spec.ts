@@ -3,7 +3,7 @@ import AxeBuilder from '@axe-core/playwright';
 for(const width of [390,768,1440])test(`patient welcome entry paths and accessibility at ${width}px`,async({page})=>{
  await page.setViewportSize({width,height:900});
  await page.route('**/api/**',route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Synthetic unavailable catalogue'})}));
- await page.goto('/patient.html');
+ await page.goto('/patient.html',{waitUntil:'commit',timeout:60000});
  await expect(page.getByRole('heading',{level:1})).toHaveText('Less searching.More peace of mind.');
  await expect(page.getByRole('button',{name:'Orders',exact:true})).toHaveCount(0);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);

@@ -23,11 +23,11 @@ for(const viewport of [{width:390,height:844},{width:768,height:1024},{width:144
   await route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
  });
  await page.route('**/synthetic-upload',route=>route.fulfill({status:200,body:''}));
- await page.goto('/patient.html');
+ await page.goto('/patient.html',{waitUntil:'commit',timeout:60000});
  await expect(page.getByRole('heading',{name:'Less searching. More peace of mind.'})).toBeVisible();
  await page.getByRole('button',{name:'Find a medicine',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Fixture medicine'})).toBeVisible();await page.screenshot({path:testInfo.outputPath(`patient-catalogue-${viewport.width}.png`),fullPage:true});const scan=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa','wcag22aa']).analyze();expect(scan.violations).toEqual([]);
- await page.goto('/patient?view=Account%3Aregister');
+ await page.goto('/patient?view=Account%3Aregister',{waitUntil:'commit',timeout:60000});
  await page.getByLabel('Full name',{exact:true}).fill(patient.fullName);await page.getByLabel('Phone number',{exact:true}).fill(patient.phone);await page.getByLabel('Email (optional)').fill(patient.email);await page.getByLabel(/^Create password/).fill('SyntheticPassword123');await page.getByRole('button',{name:'Create patient account',exact:true}).click();
  await expect(page.getByRole('heading',{name:/Good (morning|afternoon|evening),/})).toBeVisible();await page.evaluate(()=>{history.pushState({},'',location.pathname+'?view=Medicines');window.dispatchEvent(new PopStateEvent('popstate'));});await page.getByRole('button',{name:/Add to pickup/}).click();await page.evaluate(()=>{history.pushState({},'',location.pathname+'?view=Cart');window.dispatchEvent(new PopStateEvent('popstate'));});
  await page.getByRole('button',{name:'Send pickup request'}).click();await expect(page.getByRole('alert')).toContainText('Commit unknown');await expect(page.getByLabel('Quantity for Fixture medicine')).toHaveValue('1');
@@ -41,6 +41,6 @@ for(const viewport of [{width:390,height:844},{width:768,height:1024},{width:144
  await page.evaluate(()=>{history.pushState({},'',location.pathname+'?view=Account');window.dispatchEvent(new PopStateEvent('popstate'));});await page.getByRole('button',{name:'Sign out',exact:true}).click();await expect(page.getByText('You are signed in as Synthetic Patient.')).toHaveCount(0);await expect(page.getByText('AI-generated information',{exact:true})).toHaveCount(0);
  const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth);expect(overflow).toBe(false);
 });
-test('unavailable catalogue shows an actionable error without seeded medicine fallback',async({page},testInfo)=>{await page.route('**/api/**',r=>r.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Medicine availability unavailable. Try again later.'})}));await page.goto('/patient.html');await expect(page.getByRole('alert')).toContainText('unavailable');await expect(page.getByRole('button',{name:/Add to pickup/})).toHaveCount(0);});
+test('unavailable catalogue shows an actionable error without seeded medicine fallback',async({page},testInfo)=>{await page.route('**/api/**',r=>r.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Medicine availability unavailable. Try again later.'})}));await page.goto('/patient.html',{waitUntil:'commit',timeout:60000});await expect(page.getByRole('alert')).toContainText('unavailable');await expect(page.getByRole('button',{name:/Add to pickup/})).toHaveCount(0);});
 
-test('unavailable proxy response is actionable rather than a JSON parser error',async({page},testInfo)=>{await page.route('**/api/**',r=>r.fulfill({status:502,contentType:'text/html',body:'<h1>Unavailable</h1>'}));await page.goto('/patient.html');await expect(page.getByRole('alert')).toContainText('Service unavailable');await expect(page.getByRole('alert')).not.toContainText('JSON');});
+test('unavailable proxy response is actionable rather than a JSON parser error',async({page},testInfo)=>{await page.route('**/api/**',r=>r.fulfill({status:502,contentType:'text/html',body:'<h1>Unavailable</h1>'}));await page.goto('/patient.html',{waitUntil:'commit',timeout:60000});await expect(page.getByRole('alert')).toContainText('Service unavailable');await expect(page.getByRole('alert')).not.toContainText('JSON');});

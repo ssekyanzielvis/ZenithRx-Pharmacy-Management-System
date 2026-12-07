@@ -2,19 +2,22 @@
 import {PatientWelcomePage} from './PatientWelcomePage';
 import {PatientAuthExperience,type PatientAuthMode} from './PatientAuthExperience';
 import {Feedback,LoadingState} from '../ui/DesignSystem';
-import React,{useEffect,useRef,useState} from 'react';
+import React,{lazy,Suspense,useEffect,useRef,useState} from 'react';
 import {patientAuthService,type PatientProfile} from '../../services/patientAuthService';
 import {getAuthToken} from '../../services/authSession';
 import {patientApi,patientCommand,uploadPatientPrescription} from '../../services/patientPortalService';
-import {PatientAppShell} from './PatientAppShell';
-import {PatientHomeDashboard} from './PatientHomeDashboard';
-import {PatientMedicineDiscovery,type PatientCatalogueMedicine} from './PatientMedicineDiscovery';
-import {PatientPickupList} from './PatientPickupList';
-import {PatientPrescriptionCenter} from './PatientPrescriptionCenter';
-import {PatientOrdersPage} from './PatientOrdersPage';
-import {PatientHealthProfile} from './PatientHealthProfile';
-import {PatientNotifications} from './PatientNotifications';
-import {PatientHealthCompanion,type CompanionResponse} from './PatientHealthCompanion';
+
+const PatientAppShell=lazy(()=>import('./PatientAppShell').then(m=>({default:m.PatientAppShell})));
+const PatientHomeDashboard=lazy(()=>import('./PatientHomeDashboard').then(m=>({default:m.PatientHomeDashboard})));
+const PatientMedicineDiscovery=lazy(()=>import('./PatientMedicineDiscovery').then(m=>({default:m.PatientMedicineDiscovery})));
+const PatientPickupList=lazy(()=>import('./PatientPickupList').then(m=>({default:m.PatientPickupList})));
+const PatientPrescriptionCenter=lazy(()=>import('./PatientPrescriptionCenter').then(m=>({default:m.PatientPrescriptionCenter})));
+const PatientOrdersPage=lazy(()=>import('./PatientOrdersPage').then(m=>({default:m.PatientOrdersPage})));
+const PatientHealthProfile=lazy(()=>import('./PatientHealthProfile').then(m=>({default:m.PatientHealthProfile})));
+const PatientNotifications=lazy(()=>import('./PatientNotifications').then(m=>({default:m.PatientNotifications})));
+const PatientHealthCompanion=lazy(()=>import('./PatientHealthCompanion').then(m=>({default:m.PatientHealthCompanion})));
+import type {CompanionResponse} from './PatientHealthCompanion';
+import type {PatientCatalogueMedicine} from './PatientMedicineDiscovery';
 export function PatientWorkspace(){
  const {screen,navigate:setTab,back:goBack}=useScreenNavigation<string>('patient',()=>{const value=new URLSearchParams(location.search).get('view')||'Home';return ['Home','Medicines','Cart','Prescriptions','Orders','Notifications','Profile','AI assistance','Account','Account:login','Account:register','Account:recovery','Account:reset'].includes(value)?value:'Home';},'Home',view=>location.pathname+'?view='+encodeURIComponent(view));
  const tab=screen.split(':')[0],mode=screen.split(':')[1]||'login';
@@ -35,7 +38,7 @@ export function PatientWorkspace(){
  if(tab==='Account'&&!patient)return <PatientAuthExperience mode={mode as PatientAuthMode} busy={busy} error={error} notice={notice} identifier={identifier} password={password} name={name} phone={phone} email={email} address={address} resetToken={resetToken} setIdentifier={setIdentifier} setPassword={setPassword} setName={setName} setPhone={setPhone} setEmail={setEmail} setAddress={setAddress} setResetToken={setResetToken} setMode={next=>setMode(next)} onBack={()=>setTab('Home')} onSubmit={e=>{e.preventDefault();void run(authenticate);}}/>;
  const signOut=()=>run(async()=>{try{await patientAuthService.logout();setNotice('Signed out on all patient sessions.');}finally{clearPrivate();setTab('Home');}});
  const searchFromShell=(query:string)=>{setSearch(query);setTab('Medicines');void run(()=>discover(query));};
- return <PatientAppShell active={tab} patient={patient} cartCount={cart.length} unreadCount={notifications.filter(n=>!n.read_at).length} busy={busy} onNavigate={route=>setTab(route)} onBack={goBack} onSearch={searchFromShell} onSignOut={signOut}>
+ return <Suspense fallback={<LoadingState>Loading patient workspace…</LoadingState>}><PatientAppShell active={tab} patient={patient} cartCount={cart.length} unreadCount={notifications.filter(n=>!n.read_at).length} busy={busy} onNavigate={route=>setTab(route)} onBack={goBack} onSearch={searchFromShell} onSignOut={signOut}>
  {error&&<Feedback tone="error" title="Action not completed">{error}</Feedback>}{notice&&<Feedback tone="info">{notice}</Feedback>}{busy&&<LoadingState>Working. Please wait for confirmation.</LoadingState>}
  {tab==='Home'&&patient&&<PatientHomeDashboard patient={patient} prescriptions={rx} orders={orders} notifications={notifications} onNavigate={route=>setTab(route)} onSearch={searchFromShell}/>}
  {tab==='Account'&&<section><h2 className="text-xl font-bold">Your account</h2>{patient?<><p>You are signed in as {patient.fullName}. Use your health profile to manage patient-reported information.</p><button className="zr-button zr-button--secondary mt-4" onClick={signOut}>Sign out</button></>:<p>Sign in to manage your account.</p>}</section>}
@@ -46,5 +49,5 @@ export function PatientWorkspace(){
  {tab==='Notifications'&&<PatientNotifications patient={patient} notifications={notifications} busy={busy} onAccount={()=>setTab('Account:login')} onRefresh={()=>void run(loadPrivate)} onRead={id=>void run(async()=>{await patientCommand('/api/patient/notifications/read',{id});await loadPrivate();})}/>}
  {tab==='Profile'&&<PatientHealthProfile patient={patient} busy={busy} onAccount={()=>setTab('Account:login')} onSave={updates=>void run(async()=>{const p=await patientAuthService.updateProfile(updates);setPatient(p);setNotice('Reported health details saved. Inform your pharmacist of changes before dispensing.');})}/>}
  {tab==='AI assistance'&&<PatientHealthCompanion patient={patient} onAccount={()=>setTab('Account:login')} onAsk={async message=>{const result=await patientApi('/api/ai/patient-copilot',{message,consent:true});return result.data as CompanionResponse;}}/>}
- </PatientAppShell>;
+ </PatientAppShell></Suspense>;
 }
