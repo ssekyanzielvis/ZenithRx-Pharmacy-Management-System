@@ -19,3 +19,25 @@ for(const width of [390,768,1440])test(`patient welcome entry paths and accessib
  await expect(page.getByRole('heading',{name:'Find medicines near you',exact:true})).toBeVisible();
  await expect(page.getByText('Synthetic unavailable catalogue',{exact:true})).toBeVisible();
 });
+
+test('public patient medicine browsing ignores a saved staff session',async({page})=>{
+ const staffClaims={sub:'staff-fixture',role:'staff',v:2,exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000),jti:'staff-fixture'};
+ const staffToken=Buffer.from(JSON.stringify(staffClaims)).toString('base64url')+'.synthetic-signature';
+ const requests:string[]=[];
+ await page.addInitScript(token=>{localStorage.setItem('zenithrx__auth_token',token);localStorage.setItem('zenithrx__auth_role','staff');},staffToken);
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;requests.push(path);
+  if(path==='/api/auth/me')return route.fulfill({contentType:'application/json',body:JSON.stringify({success:true,claims:staffClaims})});
+  if(path==='/api/medicines/pharmacies')return route.fulfill({contentType:'application/json',body:JSON.stringify({success:true,data:[]})});
+  if(path==='/api/medicines')return route.fulfill({contentType:'application/json',body:JSON.stringify({success:true,data:[]})});
+  return route.fulfill({status:403,contentType:'application/json',body:JSON.stringify({error:'Your role is not permitted to perform this action'})});
+ });
+ await page.goto('/patient.html',{waitUntil:'commit',timeout:60000});
+ await expect(page.getByRole('heading',{name:'Less searching. More peace of mind.'})).toBeVisible({timeout:20000});
+ await expect(page.getByRole('alert')).toHaveCount(0);
+ await page.getByRole('button',{name:'Find a medicine',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Find medicines near you',exact:true})).toBeVisible();
+ expect(requests).toContain('/api/medicines');
+ expect(requests).toContain('/api/medicines/pharmacies');
+ expect(requests).not.toContain('/api/auth/patient/profile');
+});
