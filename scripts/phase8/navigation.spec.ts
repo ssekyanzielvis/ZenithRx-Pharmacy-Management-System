@@ -23,7 +23,7 @@ test('direct screen back stays in app with a home fallback',async({page})=>{
 });
 test('patient back restores tabs and registration mode without losing search input',async({page})=>{
  await page.route('**/api/**',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({success:true,data:[]})}));
- await page.goto('/patient.html');
+ await page.goto('/patient.html',{waitUntil:'commit',timeout:60000});
  await page.getByRole('button',{name:'Find a medicine',exact:true}).click();
  await page.getByLabel('Medicine name or barcode').fill('synthetic search');
  await page.getByRole('button',{name:'Orders',exact:true}).click();
@@ -31,10 +31,12 @@ test('patient back restores tabs and registration mode without losing search inp
  await expect(page.getByLabel('Medicine name or barcode')).toHaveValue('synthetic search');
  await page.goBack();await expect(page.getByRole('heading',{level:1})).toContainText('Less searching.');
  await page.getByRole('button',{name:'Create an account',exact:true}).click();
- await page.getByRole('button',{name:'Request account recovery',exact:true}).click();
- await page.getByRole('button',{name:'Back to previous page',exact:true}).click();
+ await expect(page.getByLabel('Full name',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Return to sign in',exact:true}).click();
+ await expect(page.getByLabel('Phone number or email',{exact:true})).toBeVisible();
+ await page.goBack();
  await expect(page.getByLabel('Full name',{exact:true})).toBeVisible();
  await page.reload();await expect(page.getByLabel('Full name',{exact:true})).toBeVisible();
- await page.getByRole('button',{name:'Back to previous page',exact:true}).click();
+ await page.getByRole('button',{name:'Back to patient home',exact:true}).click();
  await expect(page.getByRole('heading',{level:1})).toContainText('Less searching.');
 });

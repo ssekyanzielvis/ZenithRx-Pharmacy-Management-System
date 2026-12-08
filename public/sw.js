@@ -55,12 +55,14 @@ self.addEventListener('fetch', (event) => {
   // Skip non-GET requests (POST, etc.)
   if (request.method !== 'GET') return;
 
-  // Navigation requests (HTML pages): serve patient.html shell from cache
+  // Navigation requests (HTML pages): only the patient entry points use patient.html.
+  // Never return the patient shell for arbitrary PMS routes or unknown origins.
   if (request.mode === 'navigate') {
+    const isPatientEntry = url.pathname === '/' || url.pathname === '/patient.html' || url.pathname === '/patient';
     event.respondWith(
-      caches.match('/patient.html').then(
-        (cached) => cached || fetch(request)
-      )
+      isPatientEntry
+        ? caches.match('/patient.html').then((cached) => cached || fetch(request))
+        : fetch(request)
     );
     return;
   }

@@ -4,7 +4,7 @@ import { PatientApp } from './PatientApp';
 import { ThemeProvider } from './context/ThemeContext';
 import { startSyncBridge } from './services/syncBridge';
 import { installAuthFetch } from './services/authSession';
-import './index.css';
+import './patient-index.css';
 
 // Initialize network bridge without blocking main thread render
 installAuthFetch();

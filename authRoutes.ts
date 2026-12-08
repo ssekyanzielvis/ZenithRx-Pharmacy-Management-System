@@ -337,7 +337,7 @@ export function registerAuthRoutes(app: Express, provider: IdentityProvider = su
   app.post('/api/auth/patient/register',patientHandler(async(req,res)=>{
     const b=req.body||{},fullName=str(b.fullName),phone=normalizePhone(str(b.phone,30)),email=str(b.email,120).toLowerCase();
     if(!fullName||phone.length<9||phone.length>15||!passwordValid(b.password)||(email&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)))return res.status(400).json({error:'Name, valid phone/email and a password of 8-128 characters including a letter and number are required.'});
-    const subject=crypto.randomUUID(),profile={id:subject,fullName,phone,email,district:str(b.district),address:str(b.address,300),allergies:strList(b.allergies),chronicConditions:strList(b.chronicConditions),registeredAt:new Date().toISOString()};
+    const subject=crypto.randomUUID(),profile={id:subject,fullName,phone,email,district:str(b.district),address:str(b.address,300),nin:str(b.nin,30)||undefined,gender:(b.gender==='Female'||b.gender==='Male'||b.gender==='Other')?b.gender:undefined,dateOfBirth:str(b.dateOfBirth,20)||undefined,allergies:strList(b.allergies),chronicConditions:strList(b.chronicConditions),registeredAt:new Date().toISOString()};
     const account=await patientStore.command('register',subject,{profile,phone,email,passwordHash:hashPassword(b.password)});
     securityAudit('PATIENT_REGISTERED',subject,'allowed');res.json(session(account));
   }));
