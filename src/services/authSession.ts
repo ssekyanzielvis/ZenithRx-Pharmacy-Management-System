@@ -112,7 +112,7 @@ export function installAuthFetch() {
   };
 }
 
-export async function postJson<T = any>(url: string, body: unknown): Promise<{ ok: boolean; status: number; data: T }> {
+export async function postJson<T = any>(url: string, body: unknown): Promise<{ ok: boolean; status: number; data: T; contentType: string }> {
   try {
     const res = await fetch(apiUrl(url), {
       method: 'POST',
@@ -129,8 +129,8 @@ export async function postJson<T = any>(url: string, body: unknown): Promise<{ o
       }
     }
     const hasJsonData = Object.keys(data).length > 0;
-    return { ok: res.ok && hasJsonData, status: res.status, data };
+    return { ok: res.ok && hasJsonData, status: res.status, data, contentType };
   } catch {
-    return { ok: false, status: 0, data: {} as any };
+    return { ok: false, status: 0, data: {} as any, contentType: '' };
   }
 }

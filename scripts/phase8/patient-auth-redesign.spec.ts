@@ -27,3 +27,18 @@ for(const width of [390,1440])test(`patient authentication checkpoint at ${width
  expect(scan.violations).toEqual([]);
  await page.screenshot({path:`docs/audit/patient-auth-evidence/recovery-${width}.png`,fullPage:true});
 });
+
+test('patient registration explains when Vercel returns the SPA instead of API JSON',async({page})=>{
+	await page.route('**/api/**',route=>{
+		const path=new URL(route.request().url()).pathname;
+		if(path==='/api/auth/patient/register')return route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><title>Patient app</title>'});
+		return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:[]})});
+	});
+	await page.goto('/patient.html?view=Account%3Aregister',{waitUntil:'commit',timeout:60000});
+	await page.getByLabel('Full name').fill('Synthetic Patient');
+	await page.getByLabel('Phone number').fill('256700000009');
+	await page.getByLabel('Email (optional)').fill('registration-probe@example.invalid');
+	await page.getByLabel(/^Create password/).fill('SyntheticPass123');
+	await page.getByRole('button',{name:'Create patient account'}).click();
+	await expect(page.getByRole('alert')).toContainText('returned a web page instead of JSON');
+});

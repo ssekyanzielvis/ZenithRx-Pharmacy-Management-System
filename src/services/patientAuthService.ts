@@ -5,7 +5,7 @@
  * Accounts, password hashing and sessions live on the SERVER. The locally stored
  * profile is display-only; access is granted solely by the signed API token.
  */
-import { clearAuthToken, getAuthRole, getAuthToken, postJson, setAuthToken, validateAuthSession } from './authSession';
+import { apiUrl, clearAuthToken, getAuthRole, getAuthToken, postJson, setAuthToken, validateAuthSession } from './authSession';
 
 export interface PatientProfile {
   id: string;
@@ -51,9 +51,11 @@ async function callAuth(
   fallbackError: string
 ): Promise<AuthResult> {
   try {
-    const { ok, data } = await postJson(url, body);
+    const { ok, status, data, contentType } = await postJson(url, body);
     if (ok && data?.token && data?.patient) return await startSession(data);
     if (data?.error) return { success: false, error: data.error };
+    if (status === 0) return {success:false,error:'Cannot reach the patient API. Configure the API server URL and try again.'};
+    if (!contentType.includes('application/json')) return {success:false,error:'The patient API returned a web page instead of JSON. Configure VITE_API_BASE to point to the Express API, then rebuild the patient app.'};
 
     return { success: false, error: fallbackError };
   } catch {
@@ -105,11 +107,11 @@ export const patientAuthService = {
   /** Update the active patient's profile (saved on the server, mirrored locally). */
   async refreshProfile():Promise<PatientProfile|null>{
     const token=getAuthToken();if(!token){currentPatient=null;return null;}
-    const response=await fetch('/api/auth/patient/profile',{cache:'no-store'});const data=await response.json();if(getAuthToken()!==token)return null;if(!response.ok){currentPatient=null;if(response.status===401)clearAuthToken();throw new Error(data.error||'Profile unavailable');}currentPatient=data.patient;return currentPatient;
+    const response=await fetch(apiUrl('/api/auth/patient/profile'),{cache:'no-store'});const data=await response.json();if(getAuthToken()!==token)return null;if(!response.ok){currentPatient=null;if(response.status===401)clearAuthToken();throw new Error(data.error||'Profile unavailable');}currentPatient=data.patient;return currentPatient;
   },
   async updateProfile(updates:Partial<PatientProfile>):Promise<PatientProfile>{
     const token=getAuthToken();
-    const response=await fetch('/api/auth/patient/profile',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(updates)});const data=await response.json();if(getAuthToken()!==token)throw new Error('Account changed while saving. Sign in again.');if(!response.ok)throw new Error(data.error||'Profile update not confirmed');currentPatient=data.patient;authListeners.forEach(cb=>cb(currentPatient));return currentPatient!;
+    const response=await fetch(apiUrl('/api/auth/patient/profile'),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(updates)});const data=await response.json();if(getAuthToken()!==token)throw new Error('Account changed while saving. Sign in again.');if(!response.ok)throw new Error(data.error||'Profile update not confirmed');currentPatient=data.patient;authListeners.forEach(cb=>cb(currentPatient));return currentPatient!;
   },
 
   /** Log out the active patient. */
