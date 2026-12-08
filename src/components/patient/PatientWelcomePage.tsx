@@ -1,6 +1,7 @@
 import {BackButton} from '../ui/BackButton';
 import React from 'react';
 import {ArrowRight, Pill, FileText, Bell, ShieldCheck, HeartPulse, Search, ClipboardCheck, Store} from 'lucide-react';
+import {PatientInstallButton} from './PatientInstallButton';
 import './patientLanding.css';
 
 interface Props {onBack:()=>void;onBrowse:()=>void;onAccount:(mode:'login'|'register')=>void;serviceError?:string}
@@ -9,7 +10,7 @@ export function PatientWelcomePage({onBrowse,onAccount,onBack,serviceError}:Prop
   <a className="zr-skip" href="#welcome-main">Skip to main content</a>
   <header className="pw-header pw-wrap">
    <a href="#welcome-main" className="pw-brand" aria-label="ZenithRx Patient home"><span className="pw-mark"><HeartPulse aria-hidden="true"/></span><span>ZenithRx<small>PATIENT CARE</small></span></a>
-   <nav aria-label="Welcome navigation"><BackButton onBack={onBack}/><a href="#how-it-works">How it works</a><button className="zr-button zr-button--secondary" onClick={()=>onAccount('login')}>Sign in</button></nav>
+    <nav aria-label="Welcome navigation"><BackButton onBack={onBack}/><a href="#how-it-works">How it works</a><PatientInstallButton/><button className="zr-button zr-button--secondary" onClick={()=>onAccount('login')}>Sign in</button></nav>
   </header>
   <main id="welcome-main" tabIndex={-1}>
    {serviceError&&<div className="pw-wrap mt-5 rounded-xl border border-red-300 bg-red-50 p-4 text-red-900" role="alert"><strong>Medicine service unavailable</strong><p>{serviceError}</p></div>}

@@ -41,3 +41,27 @@ test('public patient medicine browsing ignores a saved staff session',async({pag
  expect(requests).toContain('/api/medicines/pharmacies');
  expect(requests).not.toContain('/api/auth/patient/profile');
 });
+
+test('patient app offers the browser install prompt when available',async({page})=>{
+ await page.goto('/patient.html',{waitUntil:'commit',timeout:60000});
+ await expect(page.getByRole('button',{name:'Create an account',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Install app'})).toHaveCount(0);
+ await page.evaluate(()=>{
+  const promptEvent=new Event('beforeinstallprompt',{cancelable:true});
+  Object.defineProperties(promptEvent,{
+   prompt:{value:async()=>{(window as any).__installPromptShown=true;}},
+   userChoice:{value:Promise.resolve({outcome:'accepted',platform:'web'})},
+  });
+  window.dispatchEvent(promptEvent);
+ });
+ await page.getByRole('button',{name:'Install app'}).click();
+ expect(await page.evaluate(()=>Boolean((window as any).__installPromptShown))).toBe(true);
+});
+
+test('patient app explains Home Screen installation on iOS',async({page})=>{
+ await page.addInitScript(()=>Object.defineProperty(navigator,'userAgent',{configurable:true,value:'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'}));
+ await page.goto('/patient.html',{waitUntil:'commit',timeout:60000});
+ await page.getByRole('button',{name:'Add to Home Screen'}).click();
+ await expect(page.getByRole('dialog',{name:'Add ZenithRx to your Home Screen'})).toBeVisible();
+ await expect(page.getByText('Tap Share in your browser toolbar.')).toBeVisible();
+});
