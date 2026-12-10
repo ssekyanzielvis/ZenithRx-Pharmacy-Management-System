@@ -52,5 +52,6 @@ export default defineConfig(({ mode }) => {
         },
       },
     },
+    root: path.resolve(__dirname, '.'),
   };
 });
