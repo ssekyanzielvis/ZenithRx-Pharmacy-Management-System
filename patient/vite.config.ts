@@ -2,7 +2,7 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { defineConfig, Plugin } from 'vite';
+import { defineConfig, loadEnv, Plugin } from 'vite';
 import { createRequire } from 'module';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -43,10 +43,14 @@ function resolvePatientDepsPlugin(): Plugin {
   };
 }
 
-export default defineConfig({
-  plugins: [resolvePatientDepsPlugin(), react(), tailwindcss()],
-  envPrefix: 'VITE_',
-  resolve: {
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, __dirname, '');
+
+  return {
+    envDir: __dirname,
+    plugins: [resolvePatientDepsPlugin(), react(), tailwindcss()],
+    envPrefix: 'VITE_',
+    resolve: {
     alias: {
       '@': path.resolve(__dirname, '../src'),
       'react/jsx-runtime': path.resolve(__dirname, 'node_modules/react/jsx-runtime.js'),
@@ -58,38 +62,39 @@ export default defineConfig({
       'motion': path.resolve(__dirname, 'node_modules/motion'),
     },
     dedupe: ['react', 'react-dom'],
-  },
-  server: {
-    host: true,
-    port: 3001,
-    fs: {
-      allow: ['..'],
     },
-    proxy: {
-      '/api': { target: process.env.VITE_API_PROXY_TARGET || 'http://localhost:3000', changeOrigin: true },
+    server: {
+      host: true,
+      port: 3001,
+      fs: {
+        allow: ['..'],
+      },
+      proxy: {
+        '/api': { target: env.VITE_API_PROXY_TARGET || 'http://localhost:3000', changeOrigin: true },
+      },
     },
-  },
-  build: {
-    outDir: 'dist',
-    chunkSizeWarningLimit: 600,
-    // Enable minification and tree-shaking
-    minify: 'esbuild',
-    target: 'es2015',
-    // Enable CSS code splitting
-    cssCodeSplit: true,
-    rollupOptions: {
-      output: {
-        // Named entry chunks for better caching
-        chunkFileNames: 'assets/[name]-[hash].js',
-        assetFileNames: 'assets/[name]-[hash][extname]',
-        // Explicit vendor splitting — each is its own cached chunk
-        manualChunks: {
-          'vendor-react': ['react', 'react-dom'],
-          'vendor-icons': ['lucide-react'],
-          'vendor-motion': ['motion'],
-          'vendor-supabase': ['@supabase/supabase-js'],
+    build: {
+      outDir: 'dist',
+      chunkSizeWarningLimit: 600,
+      // Enable minification and tree-shaking
+      minify: 'esbuild',
+      target: 'es2015',
+      // Enable CSS code splitting
+      cssCodeSplit: true,
+      rollupOptions: {
+        output: {
+          // Named entry chunks for better caching
+          chunkFileNames: 'assets/[name]-[hash].js',
+          assetFileNames: 'assets/[name]-[hash][extname]',
+          // Explicit vendor splitting — each is its own cached chunk
+          manualChunks: {
+            'vendor-react': ['react', 'react-dom'],
+            'vendor-icons': ['lucide-react'],
+            'vendor-motion': ['motion'],
+            'vendor-supabase': ['@supabase/supabase-js'],
+          },
         },
       },
     },
-  },
+  };
 });
