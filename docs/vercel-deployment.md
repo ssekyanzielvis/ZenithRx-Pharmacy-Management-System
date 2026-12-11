@@ -1,12 +1,39 @@
-# Deployment status: blocked pending staging verification
+# Vercel deployment
 
-The repository-root and `patient/vercel.json` catch-all rewrites do not establish an Express API deployment. They can return HTML for API calls. Do not deploy those configurations as a functioning full-stack system.
+The repository root Vercel project can serve the Vite pharmacy and patient frontends and the Express API. `api/[...path].ts` exports the Express app as a Vercel Function for `/api/*`; Vercel's filesystem routing resolves that function before the final SPA rewrite in `vercel.json`.
 
-For separate static Vercel hosting, set the build-time browser variable `VITE_API_BASE` to the approved HTTPS origin running the Express API, without a trailing slash. Configure that API's `APP_URL` to the exact patient frontend origin so browser requests pass the server's origin check. Rebuild and redeploy after changing `VITE_API_BASE`; verify `POST /api/auth/patient/register` returns JSON rather than the SPA HTML fallback. Never put service-role keys or other server secrets in `VITE_*` variables.
-Use the [operations runbook](operations/RUNBOOK.md) and [release-readiness report](operations/RELEASE_READINESS.md). The [review-only Vercel template](operations/vercel.staging.template.json) places an explicit external API rewrite before SPA routes. Replace the invalid placeholder only with an approved isolated staging origin; it is not an active deployment configuration.
+## Project configuration
 
-Preferred initial staging topology: one long-lived Node service running the root build, serving both the pharmacy and patient entry points and same-origin API. Optional Vercel static hosting requires a separately provisioned Express origin and verified forwarding of methods, bodies, Authorization and provider signatures. Keep API responses uncached.
+- Connect the GitHub repository to the existing Vercel project.
+- Set the project root to the repository root.
+- Use the Vite framework preset and the default install/build/output settings. The root Vite build emits `dist` with both frontend entry points.
+- Add the server-only environment variables below in Vercel Project Settings. Never use a `VITE_` prefix for secrets.
+- Redeploy after changing environment variables or code.
 
-The validated patient build command is run from the repository root: `npm run build:patient` -> `dist-patient`. The older `patient/` project has a distinct resolver/entry path and deployment configuration; it is not the Phase 8 validated deployment artifact.
+## Required environment variables
 
-Official references: [Vercel external rewrites](https://vercel.com/docs/routing/rewrites). Hosted routing, origin restrictions and health probes still require staging evidence.
+Set these for Production and Preview only where the corresponding isolated database is configured:
+
+| Variable | Purpose |
+| --- | --- |
+| `NODE_ENV` | Set to `production`. |
+| `APP_URL` | Exact HTTPS origin of the browser app, such as `https://zenith-rx-pharmacy-management-syste.vercel.app`; no path or trailing slash. |
+| `AUTH_SECRET` | New random secret of at least 32 characters. Keep it private and stable across deployments. |
+| `SUPABASE_URL` | Supabase project URL used by the API. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-only Supabase service role key. |
+| `VITE_SUPABASE_URL` | Public Supabase URL embedded in the frontend build. |
+| `VITE_SUPABASE_ANON_KEY` | Public anon key embedded in the frontend build. |
+
+`GEMINI_API_KEY`, R2 credentials, SMTP credentials, and payment secrets are only needed for their corresponding API features. Store them as server-side Vercel environment variables; never bundle them into the browser.
+
+## Patient registration
+
+The patient frontend and API share the Vercel origin, so leave `VITE_API_BASE` empty. Registration uses the server-side Supabase credentials and the `patient_accounts` table and `zenithrx_patient_identity` function from migration `050_patient_portal_boundaries.sql`. Confirm that the migration and its prerequisite migrations have been applied to the configured Supabase project.
+
+After deployment, verify `GET /api/health` returns JSON and `GET /api/ready` returns `200` JSON. Then use a synthetic test account to verify registration in the deployment environment. Do not use real patient data for deployment checks.
+
+## Limitations and release status
+
+Vercel runs the Express app as a serverless function, not a persistent Node process. Patient identity records are stored in Supabase, but process memory is not shared across invocations and the local filesystem is not durable. Review any feature that relies on in-memory state or local files before using it on Vercel.
+
+The repository release-readiness report still blocks production pending isolated staging configuration, hosted validation, recovery evidence, and owner approval. A successful Vercel build alone is not production readiness.

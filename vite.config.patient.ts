@@ -22,12 +22,16 @@ function standalonePatientHtmlPlugin(): Plugin {
 }
 
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, process.cwd(), '');
-  void env;
+  // The standalone patient app has an independent deployment configuration.
+  // Do not load the PMS root .env here: VITE_ values from it are bundled into
+  // the patient browser build.
+  const patientEnvDir = path.resolve(__dirname, 'patient');
+  const env = loadEnv(mode, patientEnvDir, '');
 
   return {
     cacheDir: process.env.ZENITHRX_QA === 'true' ? 'node_modules/.vite-phase8' : 'node_modules/.vite',
     plugins: [react(), tailwindcss(), standalonePatientHtmlPlugin()],
+    envDir: patientEnvDir,
     envPrefix: 'VITE_',
     resolve: {
       alias: {
